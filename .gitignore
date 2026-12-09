@@ -1,0 +1,56 @@
+# =============================================================================
+# Datasets, Raw Coordinates & External Baseline Repositories (Not Tracked)
+# =============================================================================
+/data/
+/pdb/
+
+# =============================================================================
+# Algorithm Intermediate Features, Checkpoints, Predictions & Logs
+# =============================================================================
+/features/
+/checkpoints/
+/results/
+/logs/
+/_legacy_archive/
+logs_*.txt
+*.npz
+*.parquet
+*.pkl
+*.pt
+*.pth
+*.ckpt
+*.pse
+*.m8
+
+# =============================================================================
+# Manuscript, Internal Working Notes & Local Scripts (Keep ONLY README.md)
+# =============================================================================
+/manuscript/
+/Docs/
+/.licenses/
+/*.md
+!/README.md
+/*.sh
+/*.pdf
+/*.tex
+/*.zip
+
+# =============================================================================
+# Figures (Keep ONLY Figure 1 PNG for README)
+# =============================================================================
+/figures/*
+!/figures/fig1_architecture.png
+
+# =============================================================================
+# Python, Virtual Environments & OS / Editor Artifacts
+# =============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.DS_Store
+.idea/
+.vscode/
+*.swp
