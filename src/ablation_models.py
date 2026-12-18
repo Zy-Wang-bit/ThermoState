@@ -6,7 +6,7 @@ site-grouped mini-batches, optimizer schedule, and parameter-free Helmholtz-Hodg
 20-state Gibbs potential projection at inference (except non-conservative pairwise controls):
   - `full`: Complete ThermoState (Task-Adapted Hollow MPNN + Multi-Scale Strain + ESFD Gate + Hodge Projection)
   - `no_mpnn_ft`: Freezes ProteinMPNN `decoder_layers[2] + W_out` at pretrained `v_48_020.pt`
-  - `no_multiscale`: Removes Bayesian multi-scale conformational & steric strain branch
+  - `no_multiscale`: Removes multi-scale conformational & steric strain branch
   - `no_esfd_gateonly` (`no_esfd`): Fixes ESFD gate `alpha == 1` within identical joint pairwise readout
   - `struct_only`: Structure-conditioned branch without ESM-2 evolutionary representations
   - `mpnn_hollow_state`: Single-scale frozen hollow-diagonal ProteinMPNN (`v_48_020`) + Hodge projection

@@ -481,7 +481,7 @@ def main():
 
     # Collect ALL unique blind test protein sequences
     blind_test_seqs_dict: Dict[str, str] = {}
-    for df_t in (df_mega_test, df_s669_clean, df_ssym_dir, df_ssym_inv, df_p53, df_myo):
+    for df_t in (df_mega_test, df_s669_clean, df_ssym_dir, df_ssym_inv, df_p53):
         for pid, s in df_t[["prot_id", "seq"]].drop_duplicates().itertuples(index=False):
             blind_test_seqs_dict[f"{df_t['dataset'].iloc[0]}:{pid}"] = s
 

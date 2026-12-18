@@ -1,13 +1,14 @@
 """
-Unified 243-Scaffold 5-Fold Training & Helmholtz-Hodge Conservative Evaluation Engine for ThermoState.
+243-Scaffold 5-Fold Training & Helmholtz-Hodge Conservative Evaluation Engine for ThermoState.
 
 Implements:
   - 5-fold scaffold-ID cross-validation across 243 wild-type Mega-Scale scaffolds (`default_rng(2027)`)
   - Site-grouped random cross-protein mini-batching (`128` sites/step)
-  - 5-epoch linear-probe warmup followed by L2SP-anchored hollow-diagonal ProteinMPNN fine-tuning (`epochs 6..40`)
-  - Antisymmetric pairwise transition supervision on observed WT->Mut and derived Mut->Mut edges
+  - 5-epoch head warmup followed by L2SP-anchored focal-masked ProteinMPNN fine-tuning (`epochs 6..40`)
+  - Antisymmetric pairwise transition supervision on observed WT->Mut (with 50% direction flipping)
+    and site-normalized derived intra-site pairs
   - Parameter-free Helmholtz-Hodge orthogonal projection (`G_b = (1/20) sum_a M_ab`) at inference
-  - Exhaustive 526-site 3-state thermodynamic cycle-closure auditing (`3,597,840` directed 3-state cycles in IEEE FP64).
+  - Exhaustive 526-site 3-state thermodynamic cycle-closure auditing (`3,597,840` ordered 3-state cycles in IEEE FP64).
 """
 
 from __future__ import annotations
@@ -40,9 +41,13 @@ torch.backends.cudnn.allow_tf32 = True
 DEFAULT_CONFIG = {
     "lr_head": 1.2e-3,
     "lr_mpnn": 2.0e-4,
+    "weight_decay": 3.0e-4,
     "w_l2sp": 1.5,
     "lp_warmup": 5,
     "epochs": 40,
+    "w_allpairs": 0.55,
+    "huber_delta": 2.0,
+    "grad_clip": 2.0,
     "decomp_reg": 3.5e-4,
     "batch_sites": 128,
 }
@@ -56,7 +61,7 @@ def seed_everything(seed: int = 42) -> None:
 
 
 class GPUSiteStore:
-    """Keeps site-level tensors permanently resident in GPU VRAM for fast site-grouped training."""
+    """Keeps site-level tensors resident in device memory for site-grouped training and evaluation."""
 
     MS_KEYS = ["evol_emb", "evol_logp", "focal_geom", "ms_logp", "emb_002", "emb_020", "emb_030", "clash_e", "cavity_e"]
 
@@ -164,7 +169,11 @@ def audit_cycle_closure_fp64(models: List[ThermoStateAblation], split: SiteSplit
     if models[0].apply_hodge:
         _, M_ens = helmholtz_hodge_potentials(M_ens)
 
-    anti_max = float((M_ens + M_ens.transpose(1, 2)).abs().max().item())
+    off_diag = ~torch.eye(20, dtype=torch.bool, device=M_ens.device)
+    anti_pairs = (M_ens + M_ens.transpose(1, 2)).abs()[:, off_diag]
+    anti_max = float(anti_pairs.max().item())
+    anti_mae = float(anti_pairs.mean().item())
+
     ar = torch.arange(20, device=M_ens.device)
     ii, jj, kk = torch.meshgrid(ar, ar, ar, indexing="ij")
     distinct = (ii != jj) & (jj != kk) & (ii != kk)
@@ -172,6 +181,7 @@ def audit_cycle_closure_fp64(models: List[ThermoStateAblation], split: SiteSplit
     return {
         "n_sites": int(U),
         "n_cycles_3state": int(cyc3.numel()),
+        "pairwise_antisym_mae_fp64": anti_mae,
         "pairwise_antisym_max_fp64": anti_max,
         "cycle3_max_fp64": float(cyc3.abs().max().item()),
         "cycle3_mean_fp64": float(cyc3.abs().mean().item()),
@@ -185,30 +195,53 @@ def train_one_fold(variant: str, cfg: dict, tr_sp: SiteSplit, va_sp: SiteSplit, 
     model = ThermoStateAblation(variant=variant, mpnn_ckpt_path=mpnn_020).to(device)
     model.set_mpnn_trainable(False)
 
-    mpnn_ids = set(id(p) for p in model.mpnn_adapter.parameters()) if (model.use_struct and model.tune_mpnn) else set()
-    head_params = [p for p in model.parameters() if id(p) not in mpnn_ids and p.requires_grad]
-    opt_groups = [{"params": head_params, "lr": cfg["lr_head"], "weight_decay": 1.5e-2}]
-    if model.use_struct and model.tune_mpnn:
-        mpnn_params = [p for p in model.mpnn_adapter.parameters()]
-        opt_groups.append({"params": mpnn_params, "lr": cfg["lr_mpnn"], "weight_decay": 0.0})
-
-    optimizer = torch.optim.AdamW(opt_groups)
-    epochs = int(cfg["epochs"])
+    lr_head = float(cfg["lr_head"])
+    lr_mpnn = float(cfg["lr_mpnn"])
+    weight_decay = float(cfg.get("weight_decay", 3.0e-4))
+    w_l2sp = float(cfg["w_l2sp"])
     lp_warmup = int(cfg["lp_warmup"])
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
+    epochs = int(cfg["epochs"])
+    w_allpairs = float(cfg.get("w_allpairs", 0.55))
+    huber_delta = float(cfg.get("huber_delta", 2.0))
+    grad_clip = float(cfg.get("grad_clip", 2.0))
+    decomp_reg = float(cfg["decomp_reg"])
+    batch_sites = int(cfg.get("batch_sites", 128))
+
+    mpnn_params, head_params = [], []
+    for name, p in model.named_parameters():
+        if name.startswith("mpnn_adapter."):
+            if model.use_struct and model.tune_mpnn:
+                mpnn_params.append(p)
+        elif p.requires_grad:
+            head_params.append(p)
+
+    opt_groups = [{"params": head_params, "lr": lr_head, "weight_decay": weight_decay}]
+    if mpnn_params:
+        opt_groups.append({"params": mpnn_params, "lr": 0.0, "weight_decay": 0.0})
+    optimizer = torch.optim.AdamW(opt_groups)
 
     U_tr = len(tr_sp.uniq_sites)
-    batch_sites = int(cfg.get("batch_sites", 128))
     best_score, best_state = -1e9, None
-    off_diag = ~torch.eye(20, dtype=torch.bool, device=device).unsqueeze(0)
 
     for ep in range(1, epochs + 1):
-        if ep == lp_warmup + 1 and model.use_struct and model.tune_mpnn:
-            model.set_mpnn_trainable(True)
+        cos_head = 0.02 + 0.98 * 0.5 * (1.0 + np.cos(np.pi * (ep - 1) / max(epochs, 1)))
+        optimizer.param_groups[0]["lr"] = lr_head * cos_head
+        if mpnn_params:
+            if ep <= lp_warmup:
+                model.set_mpnn_trainable(False)
+                optimizer.param_groups[1]["lr"] = 0.0
+            else:
+                model.set_mpnn_trainable(True)
+                ft_t = (ep - lp_warmup - 1) / max(epochs - lp_warmup, 1)
+                cos_ft = 0.05 + 0.95 * 0.5 * (1.0 + np.cos(np.pi * ft_t))
+                optimizer.param_groups[1]["lr"] = lr_mpnn * cos_ft
+
         model.train()
         perm = torch.randperm(U_tr, device=device)
         for s in range(0, U_tr, batch_sites):
             loc_u = perm[s:s + batch_sites]
+            if len(loc_u) < 16:
+                continue
             batch = store.gather(tr_sp.uniq_sites[loc_u])
             mut_mat = tr_sp.site_mut_ids[loc_u]
             valid_m = tr_sp.site_mut_valid[loc_u]
@@ -219,36 +252,50 @@ def train_one_fold(variant: str, cfg: dict, tr_sp: SiteSplit, va_sp: SiteSplit, 
             mt_b = tr_sp.mt_idx[m_flat]
             y_b = tr_sp.ddg[m_flat]
 
+            # 50% random forward/reverse flip on observed wild-type edges
+            flip = torch.rand(len(m_flat), device=device) < 0.5
+            wt_in = torch.where(flip, mt_b, wt_b)
+            mt_in = torch.where(flip, wt_b, mt_b)
+            y_in = torch.where(flip, -y_b, y_b)
+
             M_raw, aux = model.forward_raw_matrix(batch)
-            pred_wt = M_raw[b_flat, wt_b, mt_b]
-            loss_wt = F.huber_loss(pred_wt, y_b, delta=1.0) + 0.35 * pearson_loss(pred_wt, y_b)
+            pred_wt = M_raw[b_flat, wt_in, mt_in]
+            loss = (
+                0.50 * F.huber_loss(pred_wt, y_in, delta=huber_delta)
+                + 0.25 * F.mse_loss(pred_wt, y_in)
+                + 0.35 * pearson_loss(pred_wt, y_in)
+            )
 
             obs_b = tr_sp.obs_mask[loc_u]
             ys_b = tr_sp.y_state[loc_u]
-            pmask = obs_b.unsqueeze(2) & obs_b.unsqueeze(1) & off_diag
+            om_f = obs_b.to(M_raw.dtype)
+            n_obs = om_f.sum(dim=-1, keepdim=True).clamp(min=2.0)
+            pm_f = (obs_b.unsqueeze(2) & obs_b.unsqueeze(1)).to(M_raw.dtype)
             target_M = ys_b.unsqueeze(1) - ys_b.unsqueeze(2)
-            loss_pairs = F.huber_loss(M_raw[pmask], target_M[pmask], delta=1.0)
+            diff_p = (M_raw - target_M) * pm_f
+            site_w = 0.5 / n_obs.squeeze(-1)
+            l_hub = (
+                (F.huber_loss(M_raw * pm_f, target_M * pm_f, reduction="none", delta=huber_delta) * pm_f)
+                .sum(dim=(1, 2))
+                * site_w
+            ).sum() / om_f.sum()
+            l_mse = (diff_p.pow(2).sum(dim=(1, 2)) * site_w).sum() / om_f.sum()
+            loss = loss + w_allpairs * (0.6 * l_hub + 0.4 * l_mse) + decomp_reg * aux["decomp_l2"]
+            if model.use_struct and model.tune_mpnn and ep > lp_warmup and w_l2sp > 0.0:
+                loss = loss + w_l2sp * model.l2sp_loss()
 
-            loss = (
-                loss_wt
-                + 0.55 * loss_pairs
-                + cfg["decomp_reg"] * aux["decomp_l2"]
-                + cfg["w_l2sp"] * model.l2sp_loss()
-            )
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
 
-        scheduler.step()
-        if ep >= max(10, lp_warmup + 2):
-            yt, yp, _ = predict_ensemble([model], va_sp, store, raw=True)
-            pcc = float(pearsonr(yt, yp)[0])
-            rmse = float(np.sqrt(np.mean((yt - yp) ** 2)))
-            sc = pcc - 0.12 * rmse
-            if sc > best_score:
-                best_score = sc
-                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        yt, yp, _ = predict_ensemble([model], va_sp, store, raw=True)
+        pcc = float(np.corrcoef(yt, yp)[0, 1])
+        rmse = float(np.sqrt(np.mean((yt - yp) ** 2)))
+        sc = pcc - 0.12 * rmse
+        if sc > best_score:
+            best_score = sc
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
     return best_state
 
@@ -284,7 +331,7 @@ def main() -> None:
     models = []
     for f_i in range(5):
         cp = ckpt_dir / f"{args.variant}_fold{f_i}.pt"
-        if args.variant == "full" and not cp.exists():
+        if args.variant in ("full", "pairwise_antisym") and not cp.exists():
             alt_cp = ckpt_dir / f"thermostate_fold{f_i}.pt"
             if alt_cp.exists() or args.eval_only:
                 cp = alt_cp
@@ -314,6 +361,27 @@ def main() -> None:
                 cyc = audit_cycle_closure_fp64(models, sp, store)
                 msg += f", FP64 cycle_max={cyc['cycle3_max_fp64']:.2e}"
             print(msg)
+
+    if (data_dir / "s669.parquet").exists() and (data_dir / "s669_inv.parquet").exists():
+        sp_d = SiteSplit(pd.read_parquet(data_dir / "s669.parquet"), store)
+        sp_i = SiteSplit(pd.read_parquet(data_dir / "s669_inv.parquet"), store)
+        yd, pd_dir, _ = predict_ensemble(models, sp_d, store)
+        _, _, pd_inv = predict_ensemble(models, sp_i, store)
+        yi = -yd
+        rev_err = float(np.mean(np.abs(pd_dir + pd_inv)))
+        print(
+            f"[{args.variant}] s669_dual3d: r_dir={pearsonr(yd, pd_dir)[0]:.4f} (RMSE={np.sqrt(np.mean((yd - pd_dir) ** 2)):.4f}), "
+            f"r_inv={pearsonr(yi, pd_inv)[0]:.4f} (RMSE={np.sqrt(np.mean((yi - pd_inv) ** 2)):.4f}), <|delta|>={rev_err:.4f}"
+        )
+
+    if (data_dir / "fireprot_hf.parquet").exists():
+        df_fp = pd.read_parquet(data_dir / "fireprot_hf.parquet")
+        sp_fp = SiteSplit(df_fp, store)
+        yt_fp, yp_fp, _ = predict_ensemble(models, sp_fp, store)
+        print(
+            f"[{args.variant}] fireprot_hf (all N={len(yt_fp)}): r={pearsonr(yt_fp, yp_fp)[0]:.4f}, "
+            f"rho={spearmanr(yt_fp, yp_fp)[0]:.4f}, RMSE={np.sqrt(np.mean((yt_fp - yp_fp) ** 2)):.4f}"
+        )
 
     if (data_dir / "ssym_dir.parquet").exists() and (data_dir / "ssym_inv.parquet").exists():
         sp_d = SiteSplit(pd.read_parquet(data_dir / "ssym_dir.parquet"), store)

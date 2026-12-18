@@ -6,10 +6,10 @@ Core architecture:
    Adapts ProteinMPNN's terminal hollow-diagonal decoder block (`decoder_layers[2] + W_out`)
    under strict focal masking (`s_i = 'X'`, `M_bw(:, i) = 0`) with a 5-epoch linear-probe warmup,
    internal DecLayer dropout disabled, and normalized L2SP anchoring to `v_48_020.pt`.
-2. Bayesian Multi-Scale Conformational & Steric Strain (`BayesMultiScaleStrain`):
-   Integrates 4-scale hollow-diagonal inverse-folding spectra (`0.02 / 0.10 / 0.20 / 0.30 A`),
-   reliability-weighted rigid-backbone pocket embeddings (`w_rigid = exp(-clip(D_KL(p_0.02 || p_0.20), 0, 6))`),
-   and analytical SE(3)-invariant steric clash & burial cavity priors.
+2. Multi-Scale Conformational & Steric Strain (`BayesMultiScaleStrain`):
+   Integrates 4-scale focal-masked inverse-folding spectra (`0.02 / 0.10 / 0.20 / 0.30 A`),
+   KL-divergence agreement-weighted rigid-backbone pocket embeddings (`w_rigid = exp(-clip(D_KL(p_0.02 || p_0.20), 0, 6))`),
+   and analytical SE(3)-invariant steric clash & burial cavity terms.
 3. Evolutionary-Structural Frustration Disentanglement (`CleanESFDModule`):
    Learns a state-resolved reliability gate `alpha_i(a) in (0, 1)` conditioned on evolutionary-structural
    KL divergence `D_KL(p_evol || p_ref)`, site entropies, per-state log-odds discordance, and 3D pocket
@@ -215,10 +215,10 @@ class StarHollowMPNNAdapter(nn.Module):
 
 class BayesMultiScaleStrain(nn.Module):
     """
-    Bayesian Multi-Scale Conformational & Steric Strain Module (`U_strain(a)` & `z_ms`).
-    Combines 512-dim `0.02 A` (reliability-weighted by `w_rigid = exp(-D_KL(p_0.02 || p_0.20))`)
-    and `0.30 A` hollow-diagonal representations, 4-scale (`0.02 / 0.10 / 0.20 / 0.30 A`)
-    log-likelihood relaxation spectra, and SE(3)-invariant steric clash & burial cavity priors.
+    Multi-Scale Conformational & Steric Strain Module (`U_strain(a)` & `z_ms`).
+    Combines 512-dim `0.02 A` (weighted by `w_rigid = exp(-clip(D_KL(p_0.02 || p_0.20), 0, 6))`)
+    and `0.30 A` focal-masked representations, 4-scale (`0.02 / 0.10 / 0.20 / 0.30 A`)
+    log-likelihood relaxation spectra, and SE(3)-invariant steric clash & burial cavity terms.
     """
 
     def __init__(self, d_struct_hid: int = 192, d_geom: int = 16, d_ms_hid: int = 48, dropout: float = 0.20):

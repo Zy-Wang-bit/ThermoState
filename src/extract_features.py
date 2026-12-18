@@ -427,10 +427,13 @@ def main():
     feat_dir = BASE_DIR / "features"
     feat_dir.mkdir(parents=True, exist_ok=True)
 
-    tables = ["mega_train", "mega_val", "mega_test", "s669", "ssym_dir", "ssym_inv", "tp53"]
+    tables = ["mega_train", "mega_val", "mega_test", "s669", "s669_inv", "ssym_dir", "ssym_inv", "fireprot_hf", "tp53"]
     prot_to_positions: Dict[Tuple[str, str], set] = {}
     for t in tables:
-        df = pd.read_parquet(proc_dir / f"{t}.parquet")
+        pq_path = proc_dir / f"{t}.parquet"
+        if not pq_path.exists():
+            continue
+        df = pd.read_parquet(pq_path)
         for pdb_p, ch, pos, seq in df[["pdb_path", "chain", "pos_idx", "seq"]].itertuples(index=False):
             key = (str(pdb_p), str(ch))
             prot_to_positions.setdefault(key, set())

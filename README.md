@@ -42,14 +42,21 @@ python src/predict.py \
 ### 2. Data Preparation, Feature Extraction, & 5-Fold Training
 
 ```bash
-# Step 1: Prepare benchmark datasets and fetch PDB coordinates
+# Step 1: Prepare core benchmark datasets and fetch PDB coordinates
 python src/download_and_prepare_benchmarks.py
 
-# Step 2: Extract focal-masked ESM-2 3B, 4-scale hollow-diagonal ProteinMPNN, and steric/cavity features
+# Step 1b: Curate held-out FireProt-HF and build/relax S669 Dual-3D mutant structures (requires FoldX 5.1 & OpenMM 8.2; pass --skip_s669_openmm to curate FireProt-HF only)
+python src/prepare_s669_dual3d_and_fireprot.py
+
+# Step 2: Extract focal-masked ESM-2 3B, 4-scale focal-masked ProteinMPNN, and steric/cavity features
 python src/extract_features.py --gpus 0
 
 # Step 3: Train and evaluate 5-fold ThermoState (or controlled ablations via --variant)
 python src/train_and_evaluate.py --variant full --ckpt_dir checkpoints --device cuda:0
+
+# Step 4: Run paired protein-cluster bootstrap CIs, Wilcoxon tests, and reproduce figures
+python src/statistical_bootstrap_audit.py
+python src/generate_figures.py
 ```
 
 ## License
