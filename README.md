@@ -18,6 +18,13 @@ pip install -r requirements.txt
 
 Place the official [ProteinMPNN](https://github.com/dauparas/ProteinMPNN) / [ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN) utility script (`protein_mpnn_utils.py`) and pretrained weights (`v_48_002.pt`, `v_48_010.pt`, `v_48_020.pt`, `v_48_030.pt`) under `data/ThermoMPNN/vanilla_model_weights/`. ESM-2 (`esm2_t36_3B_UR50D`) weights are downloaded automatically via `fair-esm` on first run (or specified via `ESM2_3B_CKPT`).
 
+Download and extract the pretrained 5-fold ThermoState ensemble weights (`checkpoints/thermostate_fold0..4.pt`) and the 243-scaffold 5-fold split manifest (`fold_scaffolds_5fold.json`) from the [`v1.0.0` GitHub Release](https://github.com/Zy-Wang-bit/ThermoState/releases/tag/v1.0.0):
+
+```bash
+mkdir -p results && curl -fL https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/thermostate_checkpoints_v1.0.0.tar.gz | tar -xz
+curl -fLo results/fold_scaffolds_5fold.json https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/fold_scaffolds_5fold.json
+```
+
 ## Usage
 
 ### 1. Point-Mutation & Site-Saturation Inference (`src/predict.py`)
