@@ -33,7 +33,6 @@ Self-contained reproduction script for Supplementary Note S6 and Table S7a,c:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -400,7 +399,7 @@ def subsample_df_per_site_states(df: pd.DataFrame, max_states_m: int, base_seed:
     Deterministically subsample observed mutant states per site so |Omega_i^train| <= max_states_m
     (1 WT state + up to max_states_m - 1 observed mutant states per site).
 
-    Uses a site-specific SHA-256 permutation seed so subsets are strictly nested:
+    Uses a deterministic site-specific permutation seed so subsets are strictly nested:
         Omega_i^(3) <= Omega_i^(5) <= Omega_i^(10) <= Omega_i^(15) <= Omega_i^(20/full).
     """
     if max_states_m >= 20:
@@ -426,9 +425,7 @@ def subsample_df_per_site_states(df: pd.DataFrame, max_states_m: int, base_seed:
         if len(mlist) <= max_muts:
             kept_by_site[sk] = mset
         else:
-            digest = hashlib.sha256(f"omega_subset_{base_seed}|{sk}".encode("utf-8")).digest()
-            seed_int = int.from_bytes(digest[:8], "little")
-            rng = np.random.default_rng(seed_int)
+            rng = np.random.default_rng(np.random.SeedSequence([base_seed, *sk.encode("utf-8")]))
             perm_idx = rng.permutation(len(mlist))[:max_muts]
             kept_by_site[sk] = {mlist[i] for i in perm_idx}
 

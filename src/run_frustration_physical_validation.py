@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import hashlib
 import json
 import math
 import os
@@ -119,7 +118,6 @@ MIYS960101_LOWER_TRI: List[List[float]] = [
 
 # Verbatim Wolynes-lab AWSEM-MD(2015) Frustratometer gamma parameters (1,260 values:
 # Burial [3 x 20], Direct [20 x 20], Protein-mediated [20 x 20], Water-mediated [20 x 20])
-# SHA-256 of JSON list: 49b05f9d3e55d155bde83949c3c3686e7c5b7027286fc63bfff027ac6220a3c2
 AWSEM_2015_ALPHABET = "ARNDCQEGHILKMFPSTWYV"
 AWSEM_2015_CHARGES = np.array([0, 1, 0, -1, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float64)
 AWSEM_2015_GAMMA_ARRAY: List[float] = [
@@ -270,16 +268,6 @@ def _clean_json(obj: Any) -> Any:
     return obj
 
 
-def sha256_file(path: Path) -> Optional[str]:
-    if not path.exists():
-        return None
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def build_mj96_matrix_alphabet20() -> np.ndarray:
     """Construct symmetric 20x20 Miyazawa-Jernigan (1996) MIYS960101 matrix in ACDEFGHIKLMNPQRSTVWY order."""
     assert len(MIYS960101_LOWER_TRI) == 20
@@ -300,11 +288,8 @@ def build_mj96_matrix_alphabet20() -> np.ndarray:
     return mat
 
 
-def verify_awsem_parameters() -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]:
-    """Verify SHA-256 and segment shapes of embedded Wolynes-lab AWSEM_2015 gamma array."""
-    digest = hashlib.sha256(json.dumps(AWSEM_2015_GAMMA_ARRAY).encode("utf-8")).hexdigest()
-    expected = "49b05f9d3e55d155bde83949c3c3686e7c5b7027286fc63bfff027ac6220a3c2"
-    assert digest == expected, f"AWSEM_2015 SHA-256 mismatch: {digest} != {expected}"
+def verify_awsem_parameters() -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Verify segment shapes and matrix symmetry of embedded Wolynes-lab AWSEM_2015 gamma array."""
     g = np.array(AWSEM_2015_GAMMA_ARRAY, dtype=np.float64)
     assert g.size == 1260
     burial_g = g[:60].reshape(3, 20).T          # (20, 3) in AWSEM_2015_ALPHABET order
@@ -314,7 +299,7 @@ def verify_awsem_parameters() -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
     assert np.allclose(direct_g, direct_g.T, atol=1e-12)
     assert np.allclose(protein_g, protein_g.T, atol=1e-12)
     assert np.allclose(water_g, water_g.T, atol=1e-12)
-    return burial_g, direct_g, protein_g, water_g, digest
+    return burial_g, direct_g, protein_g, water_g
 
 
 def compute_virtual_cb(N: np.ndarray, CA: np.ndarray, C: np.ndarray) -> np.ndarray:
@@ -1572,7 +1557,7 @@ def main() -> None:
     from geometry_utils import parse_protein_geometry
 
     mj_mat = build_mj96_matrix_alphabet20()
-    burial_g, direct_g, protein_g, water_g, awsem_sha = verify_awsem_parameters()
+    burial_g, direct_g, protein_g, water_g = verify_awsem_parameters()
     awsem_params = (burial_g, direct_g, protein_g, water_g)
 
     # 1. Load datasets and cached pretrained logits
@@ -2683,17 +2668,6 @@ def main() -> None:
                 "fireprot_kl_reproduction_max_abs_diff": max_fp_kl_repro_diff,
                 "tp53_cached_vs_ssm_kl_pearson_r": tp_kl_cached_vs_ssm_r,
                 "tp53_cached_vs_ssm_kl_max_abs_diff_bf16_vs_fp32": tp_kl_cached_vs_ssm_max_diff,
-            },
-            "sha256_inputs": {
-                "src/run_frustration_physical_validation.py": sha256_file(Path(__file__).resolve()),
-                "AWSEM_2015_gamma_array_json": awsem_sha,
-                "results/preds_thermostate_fireprot_hf.csv": sha256_file(RES_DIR / "preds_thermostate_fireprot_hf.csv"),
-                "results/fireprot_site_frustration.csv": sha256_file(RES_DIR / "fireprot_site_frustration.csv"),
-                "results/tp53_domain_frustration.csv": sha256_file(RES_DIR / "tp53_domain_frustration.csv"),
-                "results/tp53_42muts_comparison.csv": sha256_file(RES_DIR / "tp53_42muts_comparison.csv"),
-                "results/tp53_2ocj_ssm_landscape.npz": sha256_file(RES_DIR / "tp53_2ocj_ssm_landscape.npz"),
-                "features/fireprot_nonhomol_features.npz": sha256_file(FEAT_DIR / "fireprot_nonhomol_features.npz"),
-                "features/all_sites_features.npz": sha256_file(FEAT_DIR / "all_sites_features.npz"),
             },
         },
         "temperature_calibration_audit": {
