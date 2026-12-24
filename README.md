@@ -65,14 +65,16 @@ python src/download_and_prepare_benchmarks.py
 python src/prepare_s669_dual3d_and_fireprot.py  # pass --skip_s669_openmm to curate FireProt-HF only
 ```
 
-2. **Feature Extraction & 5-Fold Training**:
+2. **Feature Extraction, 5-Fold Training & Prediction Export**:
 
 ```bash
 python src/extract_features.py --gpus 0
-python src/train_and_evaluate.py --variant full --ckpt_dir checkpoints_retrain --device cuda:0
+python src/train_and_evaluate.py --variant full --ckpt_dir checkpoints_retrain --device cuda:0 --export_preds
+# Train/evaluate all 10 architectural variants and export all prediction CSVs + preds_all_variants_blind.npz for downstream audits:
+python src/train_and_evaluate.py --all_variants --ckpt_dir checkpoints_retrain --out_dir results --device cuda:0 --export_preds
 ```
 
-Passing `--eval_only --ckpt_dir checkpoints` evaluates existing checkpoints without retraining.
+Passing `--eval_only --ckpt_dir checkpoints` evaluates existing checkpoints without retraining (combine with `--export_preds --all_variants` to regenerate downstream prediction CSVs and `preds_all_variants_blind.npz`).
 
 ### Manuscript & Supplementary Table Mapping
 
@@ -83,7 +85,7 @@ Passing `--eval_only --ckpt_dir checkpoints` evaluates existing checkpoints with
 | `src/run_bh_fdr_audit.py` | Full BH-FDR & Holm–Bonferroni sensitivity audit across per-block, per-benchmark, and global families | Table S4a |
 | `src/run_length_oligomer_stratification.py` | Chain-length and RCSB biological-assembly / interface stratification on S669 and FireProt-HF | Table S5 |
 | `src/run_omega_subset_sensitivity.py` | Per-site $|\Omega_i|$ coverage, Direct 20-state scalar potential control, and inference-time $\mathcal{A}_K$ subset sensitivity | Table S7a, Table S7c |
-| `src/run_residual_curl_practical_audit.py` | Exhaustive S669 $20\times 20$ cycle-closure and fixed-graph multi-step re-anchoring curl audit | Table S2b, Table S7b |
+| `src/run_residual_curl_practical_audit.py` | Exhaustive S669 $20\times 20$ cycle-closure and fixed-graph multi-step re-anchoring curl audit | Table S7b |
 | `src/run_dataset_similarity_audit.py` | Pairwise sequence-identity and 3D TM-align similarity audit against the 243 development scaffolds | Table S8 |
 | `src/run_transitivity_and_fireprot_ci.py` | Derived single-site mutant-to-mutant ($A \to B$) transitivity audit and 5-stratum FireProt-HF cluster CIs | Table S4b, Table S9 |
 | `src/run_frustration_physical_validation.py` | Temperature calibration, Rosetta/AWSEM physical frustration correlates, conserved-site AUROC, and crystallographic controls | Table S10 |

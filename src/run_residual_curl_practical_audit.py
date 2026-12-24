@@ -4,7 +4,7 @@ via Zero-Parameter Helmholtz-Hodge Projection (`R3-M1-S2`).
 
 Quantifies four concrete protein-engineering failure modes caused by non-zero 3-state curl
 (`M_AB + M_BC + M_CA != 0`) across S669 (`526` unique sites; `80`/`120` sites for external
-single-backbone matrix baselines matching Supplementary Table S2b, plus full `526`-site
+single-backbone matrix baselines matching Supplementary Table S7b, plus full `526`-site
 ThermoMPNN) and Held-Out FireProt-HF (`928` unique sites across `70` non-homologous enzymes):
 
   1. Mutant-Reanchored Landscape Drift:
@@ -38,7 +38,7 @@ Models audited:
   - Unconstrained 380-DoF Pairwise MLP (5-Fold)
   - JanusDDG (2026, Pairwise Cross-Attention; 80 sites)
   - SPURS (2025, WT-Conditioned Sequence-Structure Fusion; 80 sites)
-  - ThermoMPNN (2024, WT-Conditioned Transfer Head; 120 Table-S2b sites & all 526/928 sites)
+  - ThermoMPNN (2024, WT-Conditioned Transfer Head; 120 Table-S7b sites & all 526/928 sites)
 """
 
 from __future__ import annotations
@@ -282,7 +282,7 @@ def audit_practical_curl_failure_modes(
     """
     Audit a [U, 20, 20] transition free-energy matrix tensor `M_np` (`M[u, a, b] = ddG(a -> b)`
     in kcal/mol, `< 0` stabilizing, `> 0` destabilizing) across all 4 practical protein-engineering
-    failure modes plus Table S2b baseline cycle/Hodge diagnostics.
+    failure modes plus Table S7b baseline cycle/Hodge diagnostics.
     """
     device = bank.device
     M_f64 = torch.from_numpy(np.asarray(M_np, dtype=np.float64)).to(device)
@@ -292,7 +292,7 @@ def audit_practical_curl_failure_modes(
     M_f64[:, diag_idx, diag_idx] = 0.0
     wt_t = torch.from_numpy(np.asarray(site_wt_np, dtype=np.int64)).to(device)
 
-    # ---------- 0. Table S2b Parity & Orthogonal Hodge Energy Decomposition ----------
+    # ---------- 0. Table S7b Parity & Orthogonal Hodge Energy Decomposition ----------
     off2 = ~torch.eye(20, dtype=torch.bool, device=device)
     pair_anti_err = (M_f64 + M_f64.transpose(1, 2)).abs()[:, off2]  # [U, 380]
 
@@ -766,8 +766,17 @@ def extract_thermostate_family_matrices(
     df_s669 = pd.read_parquet(proc_dir / "s669.parquet")
     sp_s669 = SiteSplit(df_s669, all_store)
 
-    fp_keys = json.loads((feat_dir / "fireprot_nonhomol_keys.json").read_text())
-    fp_store = GPUSiteStore(feat_dir, fp_keys, device, prefix="fireprot")
+    fp_keys_p = feat_dir / "fireprot_nonhomol_keys.json"
+    has_fp_cache = fp_keys_p.exists() and (
+        ((feat_dir / "fireprot_multiscale.npz").exists() and (feat_dir / "fireprot_dec2_star.npz").exists())
+        or (feat_dir / "fireprot_planA.npz").exists()
+        or (feat_dir / "fireprot_features.npz").exists()
+    )
+    if has_fp_cache:
+        fp_keys = json.loads(fp_keys_p.read_text())
+        fp_store = GPUSiteStore(feat_dir, fp_keys, device, prefix="fireprot")
+    else:
+        fp_store = all_store
     df_fp = pd.read_csv(res_dir / "fireprot_hf_metadata_and_baselines.csv")
     sp_fp = SiteSplit(df_fp, fp_store)
 
@@ -879,7 +888,7 @@ def extract_thermompnn_matrices_for_df(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Batched B=20 single-backbone 20x20 transition matrix extraction for Official ThermoMPNN
-    (`thermoMPNN_default.pt`), reproducing Table S2b (`120` S669 sites) to 6 decimal places.
+    (`thermoMPNN_default.pt`), reproducing Table S7b (`120` S669 sites) to 6 decimal places.
     """
     from Bio.Align import PairwiseAligner
     from protein_mpnn_utils import alt_parse_PDB, parse_PDB, tied_featurize
@@ -1363,7 +1372,7 @@ MODEL_METADATA = {
     },
     "thermompnn_120sites": {
         "display_name": "ThermoMPNN (2024, WT-Cond. Transfer Head, 120 sites)",
-        "formulation": "WT-Conditioned ProteinMPNN + LightAttention Transfer Head (Table S2b subset)",
+        "formulation": "WT-Conditioned ProteinMPNN + LightAttention Transfer Head (Table S7b subset)",
         "is_conservative": False,
     },
     "thermompnn_all_sites": {
@@ -1672,7 +1681,7 @@ def main() -> None:
                 flush=True,
             )
 
-    # 6. Strict Parity Assertions against Published Table S2b & Prior Summaries
+    # 6. Strict Parity Assertions against Published Table S7b & Prior Summaries
     s6 = full_results["s669"]
     assert s6["thermostate_hodge_fp64"]["table_s2b_cycle_and_hodge_diagnostics"]["cycle3_closure_max_kcal"] < 2e-15
     assert s6["thermostate_hodge_fp64"]["failure_mode_3_candidate_ranking_inversions"]["top1_best_mutant_disagreement_count"] == 0
@@ -1687,13 +1696,13 @@ def main() -> None:
     assert fp["thermostate_hodge_fp64"]["failure_mode_4_thermodynamic_sign_contradictions"]["wt_anchored_direct_vs_2step_sign_flips"]["sign_flip_count"] == 0
     assert fp["thermostate_hodge_fp64"]["failure_mode_4_thermodynamic_sign_contradictions"]["three_state_rock_paper_scissors_transitivity_paradox"]["unordered_rps_triples_count"] == 0
 
-    # Verify Table S2b numerical parity on S669
+    # Verify Table S7b numerical parity on S669
     assert abs(s6["thermostate_unprojected_antisym"]["table_s2b_cycle_and_hodge_diagnostics"]["cycle3_closure_mae_kcal"] - 0.032255) < 1e-4
     assert abs(s6["unconstrained_mlp"]["table_s2b_cycle_and_hodge_diagnostics"]["cycle3_closure_mae_kcal"] - 0.036641) < 1e-4
     assert abs(s6["janusddg_80sites"]["table_s2b_cycle_and_hodge_diagnostics"]["cycle3_closure_mae_kcal"] - 0.133221) < 1e-3
     assert abs(s6["spurs_80sites"]["table_s2b_cycle_and_hodge_diagnostics"]["cycle3_closure_mae_kcal"] - 0.314676) < 1e-3
     assert abs(s6["thermompnn_120sites"]["table_s2b_cycle_and_hodge_diagnostics"]["cycle3_closure_mae_kcal"] - 0.749695) < 1e-3
-    print("[r3-curl-audit] Verified exact parity with Supplementary Table S2b across all baseline models!", flush=True)
+    print("[r3-curl-audit] Verified exact parity with Supplementary Table S7b across all baseline models!", flush=True)
 
     payload = {
         "task_id": "R3-M1-S2",
@@ -1707,9 +1716,9 @@ def main() -> None:
             "s669_total_unique_sites": 526,
             "fireprot_hf_total_unique_sites": 928,
             "external_baseline_site_subsets": {
-                "janusddg_80sites": "First 80 unique (pdb_path, chain, pos_idx) loci matching Table S2b; Note: on FireProt-HF, JanusDDG (trained on ProTherm/S2450) overlaps FireProtDB scaffolds and is included strictly as an internal single-site curl diagnostic.",
-                "spurs_80sites": "First 80 unique (pdb_path, chain, pos_idx) loci under single-backbone heavy-atom sequence swap matching Table S2b.",
-                "thermompnn_120sites": "First 120 unique (pdb_path, chain, pos_idx) loci matching Table S2b (plus thermompnn_all_sites across all 526 S669 and 928 FireProt-HF sites).",
+                "janusddg_80sites": "First 80 unique (pdb_path, chain, pos_idx) loci matching Table S7b; Note: on FireProt-HF, JanusDDG (trained on ProTherm/S2450) overlaps FireProtDB scaffolds and is included strictly as an internal single-site curl diagnostic.",
+                "spurs_80sites": "First 80 unique (pdb_path, chain, pos_idx) loci under single-backbone heavy-atom sequence swap matching Table S7b.",
+                "thermompnn_120sites": "First 120 unique (pdb_path, chain, pos_idx) loci matching Table S7b (plus thermompnn_all_sites across all 526 S669 and 928 FireProt-HF sites).",
             },
             "walk_combinatorics_per_site": {
                 "wt_reanchored_2step_paths_B_ne_WT_C_notin_WT_B": 342,

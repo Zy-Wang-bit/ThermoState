@@ -112,6 +112,17 @@ def pick_best_gpus(max_gpus: int = 3, min_free_mib: int = 12000) -> List[int]:
     return [0]
 
 
+def _parse_site_key_parts(skey: str) -> Optional[Tuple[str, str, str, int]]:
+    parts = str(skey).rsplit("|", 2)
+    if len(parts) != 3:
+        return None
+    p = Path(parts[0].replace("\\", "/"))
+    try:
+        return (p.parent.name, p.name, str(parts[1]), int(parts[2]))
+    except ValueError:
+        return None
+
+
 class GPUSiteStore:
     """Loads cached site-level feature tensors into GPU memory (supports both unified and split caches)."""
 
@@ -127,31 +138,100 @@ class GPUSiteStore:
         "cavity_e",
     ]
 
-    def __init__(self, feat_dir: Path, site_keys: List[str], device: torch.device, prefix: str = "all_sites"):
+    def __init__(
+        self,
+        feat_dir: Path,
+        site_keys: Optional[List[str]],
+        device: torch.device,
+        prefix: str = "all_sites",
+    ):
         self.device = device
-        self.site_key_to_idx = {k: i for i, k in enumerate(site_keys)}
+        feat_dir = Path(feat_dir)
 
-        feat_p = feat_dir / f"{prefix}_features.npz"
-        plan_p = feat_dir / f"{prefix}_planA.npz"
-        ms_p = feat_dir / f"{prefix}_multiscale.npz"
-        st_p = feat_dir / f"{prefix}_dec2_star.npz"
+        def _load_prefix(pfx: str) -> Optional[Dict[str, torch.Tensor]]:
+            feat_p = feat_dir / f"{pfx}_features.npz"
+            plan_p = feat_dir / f"{pfx}_planA.npz"
+            ms_p = feat_dir / f"{pfx}_multiscale.npz"
+            st_p = feat_dir / f"{pfx}_dec2_star.npz"
+            if ms_p.exists() and st_p.exists():
+                ms = np.load(ms_p)
+                st = np.load(st_p)
+                tensors = {k: torch.from_numpy(ms[k].astype(np.float32)).to(device) for k in self.MS_KEYS}
+                tensors["h_V_in"] = torch.from_numpy(st["h_V_in"].astype(np.float32)).to(device)
+                tensors["h_ESV_in"] = torch.from_numpy(st["h_ESV_in"]).to(device=device, dtype=torch.float16)
+                tensors["k_mask"] = torch.from_numpy(st["k_mask"]).to(device=device, dtype=torch.bool)
+                return tensors
+            if plan_p.exists() or feat_p.exists():
+                src_p = plan_p if plan_p.exists() else feat_p
+                d = np.load(src_p)
+                tensors = {k: torch.from_numpy(d[k].astype(np.float32)).to(device) for k in self.MS_KEYS}
+                tensors["h_V_in"] = torch.from_numpy(d["h_V_in"].astype(np.float32)).to(device)
+                tensors["h_ESV_in"] = torch.from_numpy(d["h_ESV_in"]).to(device=device, dtype=torch.float16)
+                tensors["k_mask"] = torch.from_numpy(d["k_mask"]).to(device=device, dtype=torch.bool)
+                return tensors
+            return None
 
-        if ms_p.exists() and st_p.exists():
-            ms = np.load(ms_p)
-            st = np.load(st_p)
-            self.tensors = {k: torch.from_numpy(ms[k].astype(np.float32)).to(device) for k in self.MS_KEYS}
-            self.tensors["h_V_in"] = torch.from_numpy(st["h_V_in"].astype(np.float32)).to(device)
-            self.tensors["h_ESV_in"] = torch.from_numpy(st["h_ESV_in"]).to(device=device, dtype=torch.float16)
-            self.tensors["k_mask"] = torch.from_numpy(st["k_mask"]).to(device=device, dtype=torch.bool)
-        elif plan_p.exists() or feat_p.exists():
-            src_p = plan_p if plan_p.exists() else feat_p
-            d = np.load(src_p)
-            self.tensors = {k: torch.from_numpy(d[k].astype(np.float32)).to(device) for k in self.MS_KEYS}
-            self.tensors["h_V_in"] = torch.from_numpy(d["h_V_in"].astype(np.float32)).to(device)
-            self.tensors["h_ESV_in"] = torch.from_numpy(d["h_ESV_in"]).to(device=device, dtype=torch.float16)
-            self.tensors["k_mask"] = torch.from_numpy(d["k_mask"]).to(device=device, dtype=torch.bool)
-        else:
-            raise FileNotFoundError(f"Feature cache for prefix='{prefix}' not found in {feat_dir}")
+        used_fallback = False
+        loaded = _load_prefix(prefix)
+        if loaded is None and prefix != "all_sites":
+            loaded = _load_prefix("all_sites")
+            used_fallback = loaded is not None
+        if loaded is None:
+            raise FileNotFoundError(f"Feature cache for prefix='{prefix}' (or fallback 'all_sites') not found in {feat_dir}")
+        self.tensors = loaded
+        n_rows = int(self.tensors["evol_logp"].shape[0])
+
+        resolved_keys = site_keys
+        fallback_keys_p = feat_dir / "site_keys.json"
+        if (
+            resolved_keys is None
+            or (used_fallback and fallback_keys_p.exists())
+            or (len(resolved_keys) != n_rows and fallback_keys_p.exists())
+        ):
+            if fallback_keys_p.exists():
+                resolved_keys = json.loads(fallback_keys_p.read_text())
+        if resolved_keys is None:
+            raise FileNotFoundError(f"Site keys list was not provided and {fallback_keys_p} was not found.")
+
+        self.site_keys = list(resolved_keys)
+        self.site_key_to_idx: Dict[str, int] = {}
+        self.parent_key_to_idx: Dict[Tuple[str, str, str, int], int] = {}
+        self.base_key_to_idx: Dict[Tuple[str, str, int], int] = {}
+        for i, k in enumerate(self.site_keys):
+            self.site_key_to_idx[k] = i
+            parsed = _parse_site_key_parts(k)
+            if parsed is not None:
+                parent_name, base_name, ch, pos = parsed
+                self.parent_key_to_idx.setdefault((parent_name, base_name, ch, pos), i)
+                self.base_key_to_idx.setdefault((base_name, ch, pos), i)
+
+    def lookup(self, pdb_path: str, chain: str, pos_idx: int) -> Optional[int]:
+        pos_i = int(pos_idx)
+        ch_s = str(chain)
+        skey = f"{pdb_path}|{ch_s}|{pos_i}"
+        idx = self.site_key_to_idx.get(skey)
+        if idx is not None:
+            return idx
+        p = Path(str(pdb_path).replace("\\", "/"))
+        idx = self.parent_key_to_idx.get((p.parent.name, p.name, ch_s, pos_i))
+        if idx is not None:
+            return idx
+        return self.base_key_to_idx.get((p.name, ch_s, pos_i))
+
+    def resolve_site_key(self, skey: str) -> int:
+        idx = self.site_key_to_idx.get(skey)
+        if idx is not None:
+            return idx
+        parsed = _parse_site_key_parts(skey)
+        if parsed is not None:
+            parent_name, base_name, ch, pos = parsed
+            idx = self.parent_key_to_idx.get((parent_name, base_name, ch, pos))
+            if idx is not None:
+                return idx
+            idx = self.base_key_to_idx.get((base_name, ch, pos))
+            if idx is not None:
+                return idx
+        raise KeyError(skey)
 
     def gather(self, site_ids: torch.Tensor) -> Dict[str, torch.Tensor]:
         return {k: v[site_ids] for k, v in self.tensors.items()}
@@ -162,12 +242,34 @@ class SiteSplit:
 
     def __init__(self, df: pd.DataFrame, store: GPUSiteStore):
         device = store.device
+        has_lookup = hasattr(store, "lookup")
+        parent_map: Dict[Tuple[str, str, str, int], int] = {}
+        base_map: Dict[Tuple[str, str, int], int] = {}
+        if not has_lookup:
+            for k, i in store.site_key_to_idx.items():
+                parsed = _parse_site_key_parts(k)
+                if parsed is not None:
+                    parent_name, base_name, ch, pos = parsed
+                    parent_map.setdefault((parent_name, base_name, ch, pos), i)
+                    base_map.setdefault((base_name, ch, pos), i)
+
         s_idx, wt_i, mt_i, ddg_v, valid_r = [], [], [], [], []
         for row_i, r in enumerate(df.itertuples(index=False)):
-            skey = f"{r.pdb_path}|{r.chain}|{int(r.pos_idx)}"
-            if skey not in store.site_key_to_idx:
+            pos_i = int(r.pos_idx)
+            if has_lookup:
+                matched = store.lookup(str(r.pdb_path), str(r.chain), pos_i)
+            else:
+                skey = f"{r.pdb_path}|{r.chain}|{pos_i}"
+                matched = store.site_key_to_idx.get(skey)
+                if matched is None:
+                    p = Path(str(r.pdb_path).replace("\\", "/"))
+                    matched = parent_map.get((p.parent.name, p.name, str(r.chain), pos_i))
+                if matched is None:
+                    p = Path(str(r.pdb_path).replace("\\", "/"))
+                    matched = base_map.get((p.name, str(r.chain), pos_i))
+            if matched is None:
                 continue
-            s_idx.append(store.site_key_to_idx[skey])
+            s_idx.append(matched)
             wt_i.append(AA_TO_IDX[r.wt_aa])
             mt_i.append(AA_TO_IDX[r.mt_aa])
             ddg_v.append(float(r.ddG))
@@ -407,7 +509,11 @@ def subsample_df_per_site_states(df: pd.DataFrame, max_states_m: int, base_seed:
     max_muts = max(max_states_m - 1, 1)
 
     skeys = (
-        df["pdb_path"].astype(str) + "|" + df["chain"].astype(str) + "|" + df["pos_idx"].astype(int).astype(str)
+        df["pdb_path"].map(lambda p: Path(str(p).replace("\\", "/")).name)
+        + "|"
+        + df["chain"].astype(str)
+        + "|"
+        + df["pos_idx"].astype(int).astype(str)
     ).values
     mt_aas = df["mt_aa"].astype(str).values
     wt_aas = df["wt_aa"].astype(str).values
@@ -639,7 +745,11 @@ def compute_empirical_omega_audit_for_df(df: pd.DataFrame, split_label: str) -> 
     n_mutations = int(len(df))
 
     skeys = (
-        df["pdb_path"].astype(str) + "|" + df["chain"].astype(str) + "|" + df["pos_idx"].astype(int).astype(str)
+        df["pdb_path"].map(lambda p: Path(str(p).replace("\\", "/")).name)
+        + "|"
+        + df["chain"].astype(str)
+        + "|"
+        + df["pos_idx"].astype(int).astype(str)
     ).values
     wt_arr = df["wt_aa"].astype(str).values
     mt_arr = df["mt_aa"].astype(str).values
@@ -2083,25 +2193,61 @@ def main() -> None:
     splits: Dict[str, SiteSplit] = {b: SiteSplit(df_b, all_store) for b, df_b in bench_dfs.items()}
     stores: Dict[str, GPUSiteStore] = {b: all_store for b in bench_dfs}
 
-    # S669 Dual-3D Mutant-Relaxed Inverse Store
-    rel_dir = BASE_DIR / "pdb" / "s669_mut_relaxed"
-    s669_mut_keys = [
-        f"{rel_dir / f'row_{i:03d}.pdb'}|A|{int(r.pos_idx)}"
-        for i, r in enumerate(bench_dfs["s669"].itertuples(index=False))
-    ]
-    s669_mut_df = bench_dfs["s669"].copy()
-    s669_mut_df["pdb_path"] = [str(rel_dir / f"row_{i:03d}.pdb") for i in range(len(s669_mut_df))]
-    s669_mut_df["chain"] = "A"
-    s669_mut_df["wt_aa"] = bench_dfs["s669"]["mt_aa"]
-    s669_mut_df["mt_aa"] = bench_dfs["s669"]["wt_aa"]
-    s669_mut_df["ddG"] = -bench_dfs["s669"]["ddG"]
-    s669_mut_store = GPUSiteStore(feat_dir, s669_mut_keys, eval_device, prefix="s669_mut")
+    # S669 Dual-3D Mutant-Relaxed Inverse Store (prefer s669_inv.parquet & unified cache if split cache absent)
+    s669_inv_pq = proc_dir / "s669_inv.parquet"
+    if s669_inv_pq.exists():
+        s669_mut_df = pd.read_parquet(s669_inv_pq).reset_index(drop=True)
+        if (
+            len(s669_mut_df) == len(bench_dfs["s669"])
+            and (s669_mut_df["wt_aa"].astype(str).values == bench_dfs["s669"]["wt_aa"].astype(str).values).all()
+        ):
+            orig_wt = s669_mut_df["wt_aa"].copy()
+            s669_mut_df["wt_aa"] = s669_mut_df["mt_aa"]
+            s669_mut_df["mt_aa"] = orig_wt
+            s669_mut_df["ddG"] = -s669_mut_df["ddG"].astype(float)
+        s669_mut_keys = [
+            f"{r.pdb_path}|{r.chain}|{int(r.pos_idx)}"
+            for r in s669_mut_df.itertuples(index=False)
+        ]
+    else:
+        dual3d_rel_dir = BASE_DIR / "pdb" / "s669_dual3d" / "openmm_relaxed"
+        rel_dir = dual3d_rel_dir if dual3d_rel_dir.exists() else (BASE_DIR / "pdb" / "s669_mut_relaxed")
+        s669_mut_keys = [
+            f"{rel_dir / f'row_{i:03d}.pdb'}|A|{int(r.pos_idx)}"
+            for i, r in enumerate(bench_dfs["s669"].itertuples(index=False))
+        ]
+        s669_mut_df = bench_dfs["s669"].copy()
+        s669_mut_df["pdb_path"] = [str(rel_dir / f"row_{i:03d}.pdb") for i in range(len(s669_mut_df))]
+        s669_mut_df["chain"] = "A"
+        s669_mut_df["wt_aa"] = bench_dfs["s669"]["mt_aa"]
+        s669_mut_df["mt_aa"] = bench_dfs["s669"]["wt_aa"]
+        s669_mut_df["ddG"] = -bench_dfs["s669"]["ddG"]
+
+    has_s669_mut_cache = (
+        ((feat_dir / "s669_mut_multiscale.npz").exists() and (feat_dir / "s669_mut_dec2_star.npz").exists())
+        or (feat_dir / "s669_mut_planA.npz").exists()
+        or (feat_dir / "s669_mut_features.npz").exists()
+    )
+    s669_mut_store = (
+        GPUSiteStore(feat_dir, s669_mut_keys, eval_device, prefix="s669_mut")
+        if has_s669_mut_cache
+        else all_store
+    )
     splits["s669_inv3d"] = SiteSplit(s669_mut_df, s669_mut_store)
     stores["s669_inv3d"] = s669_mut_store
 
-    # FireProt-HF Store
-    fp_keys = json.loads((feat_dir / "fireprot_nonhomol_keys.json").read_text())
-    fp_store = GPUSiteStore(feat_dir, fp_keys, eval_device, prefix="fireprot")
+    # FireProt-HF Store (fall back to unified all_sites cache when dedicated split cache is absent)
+    fp_keys_p = feat_dir / "fireprot_nonhomol_keys.json"
+    has_fp_cache = fp_keys_p.exists() and (
+        ((feat_dir / "fireprot_multiscale.npz").exists() and (feat_dir / "fireprot_dec2_star.npz").exists())
+        or (feat_dir / "fireprot_planA.npz").exists()
+        or (feat_dir / "fireprot_features.npz").exists()
+    )
+    if has_fp_cache:
+        fp_keys = json.loads(fp_keys_p.read_text())
+        fp_store = GPUSiteStore(feat_dir, fp_keys, eval_device, prefix="fireprot")
+    else:
+        fp_store = all_store
     df_fp = pd.read_csv(res_dir / "fireprot_hf_metadata_and_baselines.csv")
     splits["fireprot"] = SiteSplit(df_fp, fp_store)
     stores["fireprot"] = fp_store

@@ -1026,9 +1026,18 @@ def _extract_thermostate_family_matrices_impl(
     ckpt_dir = base_dir / "checkpoints"
 
     all_keys = json.loads((feat_dir / "site_keys.json").read_text())
-    fp_keys = json.loads((feat_dir / "fireprot_nonhomol_keys.json").read_text())
     store_all = GPUSiteStore(feat_dir, all_keys, device, prefix="all_sites")
-    store_fp = GPUSiteStore(feat_dir, fp_keys, device, prefix="fireprot")
+    fp_keys_p = feat_dir / "fireprot_nonhomol_keys.json"
+    has_fp_cache = fp_keys_p.exists() and (
+        ((feat_dir / "fireprot_multiscale.npz").exists() and (feat_dir / "fireprot_dec2_star.npz").exists())
+        or (feat_dir / "fireprot_planA.npz").exists()
+        or (feat_dir / "fireprot_features.npz").exists()
+    )
+    if has_fp_cache:
+        fp_keys = json.loads(fp_keys_p.read_text())
+        store_fp = GPUSiteStore(feat_dir, fp_keys, device, prefix="fireprot")
+    else:
+        store_fp = store_all
 
     # Verify `thermostate_fold{i}.pt` and `pairwise_antisym_fold{i}.pt` share identical weights
     weight_diff_max = 0.0
@@ -1075,7 +1084,14 @@ def _extract_thermostate_family_matrices_impl(
 
     for bkey, df_u in uniq_sites.items():
         store = store_fp if bkey == "fireprot_hf" else store_all
-        s_ids = torch.tensor([store.site_key_to_idx[k] for k in df_u["site_key"]], dtype=torch.long, device=device)
+        s_ids = torch.tensor(
+            [
+                store.resolve_site_key(k) if hasattr(store, "resolve_site_key") else store.site_key_to_idx[k]
+                for k in df_u["site_key"]
+            ],
+            dtype=torch.long,
+            device=device,
+        )
         U = len(s_ids)
         bs = 256
 
@@ -1272,7 +1288,7 @@ def _extract_thermompnn_direct_matrices_impl(
     max_inv_diff = float(max(inv_diffs))
     mae_dir_diff = float(np.mean(dir_diffs))
     pcc_dir_match = float(pearsonr(dir_mat_v, dir_csv_v)[0])
-    # Deterministic left-to-right decoding_order=0..L-1 (matching Table S2b) agrees with unseeded TransferModel.forward within ~4.5e-3 max / <5e-4 MAE (r > 0.99999)
+    # Deterministic left-to-right decoding_order=0..L-1 (matching Table S7b) agrees with unseeded TransferModel.forward within ~4.5e-3 max / <5e-4 MAE (r > 0.99999)
     assert max_dir_diff < 0.01 and max_inv_diff < 0.01 and pcc_dir_match > 0.99995, (
         f"ThermoMPNN check failed: max_dir={max_dir_diff}, max_inv={max_inv_diff}, r={pcc_dir_match}"
     )
@@ -1284,7 +1300,7 @@ def _extract_thermompnn_direct_matrices_impl(
         "s669_wt_to_mt_max_abs_diff_vs_locked_csv": max_dir_diff,
         "s669_mt_to_wt_seqswap_max_abs_diff_vs_locked_csv": max_inv_diff,
         "s669_wt_to_mt_pcc_vs_locked_csv": pcc_dir_match,
-        "note": "Uses deterministic left-to-right decoding_order=0..L-1 matching Supplementary Table S2b (eliminating unseeded torch.randn decoding-order jitter).",
+        "note": "Uses deterministic left-to-right decoding_order=0..L-1 matching Supplementary Table S7b (eliminating unseeded torch.randn decoding-order jitter).",
     }
 
 

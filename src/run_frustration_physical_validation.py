@@ -1583,7 +1583,34 @@ def main() -> None:
     # Load Mega-Scale dev (12,151 unique WT sites, 243 proteins) & test (1,562 unique WT sites, 28 proteins)
     site_keys = json.load((FEAT_DIR / "site_keys.json").open())
     sk2i = {k: i for i, k in enumerate(site_keys)}
+    sk_parent_k2i: Dict[Tuple[str, str, str, int], int] = {}
+    sk_base_k2i: Dict[Tuple[str, str, int], int] = {}
+    for i, k in enumerate(site_keys):
+        parts = k.rsplit("|", 2)
+        if len(parts) == 3:
+            p_k = Path(parts[0].replace("\\", "/"))
+            sk_parent_k2i.setdefault((p_k.parent.name, p_k.name, parts[1], int(parts[2])), i)
+            sk_base_k2i.setdefault((p_k.name, parts[1], int(parts[2])), i)
+
+    def _lookup_site_idx(
+        exact_map: Dict[str, int],
+        parent_map: Dict[Tuple[str, str, str, int], int],
+        base_map: Dict[Tuple[str, str, int], int],
+        pdb_path_str: str,
+        chain_s: str,
+        pos_i: int,
+    ) -> int:
+        skey = f"{pdb_path_str}|{chain_s}|{pos_i}"
+        if skey in exact_map:
+            return exact_map[skey]
+        p_q = Path(pdb_path_str.replace("\\", "/"))
+        p_key = (p_q.parent.name, p_q.name, chain_s, pos_i)
+        if p_key in parent_map:
+            return parent_map[p_key]
+        return base_map[(p_q.name, chain_s, pos_i)]
+
     all_feat = np.load(FEAT_DIR / "all_sites_features.npz")
+    all_ref_logp = all_feat["struct_logp"] if "struct_logp" in all_feat.files else all_feat["ms_logp"][:, 2, :]
 
     df_tr = pd.read_parquet(DATA_DIR / "mega_train.parquet")
     df_va = pd.read_parquet(DATA_DIR / "mega_val.parquet")
@@ -1595,15 +1622,21 @@ def main() -> None:
         ["prot_id", "pdb_path", "chain", "pos_idx", "wt_aa"]
     ].drop_duplicates().reset_index(drop=True)
 
-    dev_idx = [sk2i[f"{r.pdb_path}|{r.chain}|{r.pos_idx}"] for _, r in mega_dev_sites.iterrows()]
+    dev_idx = [
+        _lookup_site_idx(sk2i, sk_parent_k2i, sk_base_k2i, str(r.pdb_path), str(r.chain), int(r.pos_idx))
+        for _, r in mega_dev_sites.iterrows()
+    ]
     dev_wt = np.array([AA_TO_IDX[r.wt_aa] for _, r in mega_dev_sites.iterrows()], dtype=np.int64)
     dev_evol_lp = all_feat["evol_logp"][dev_idx].astype(np.float64)
-    dev_ref_lp = all_feat["struct_logp"][dev_idx].astype(np.float64)
+    dev_ref_lp = all_ref_logp[dev_idx].astype(np.float64)
 
-    test_idx = [sk2i[f"{r.pdb_path}|{r.chain}|{r.pos_idx}"] for _, r in mega_test_sites.iterrows()]
+    test_idx = [
+        _lookup_site_idx(sk2i, sk_parent_k2i, sk_base_k2i, str(r.pdb_path), str(r.chain), int(r.pos_idx))
+        for _, r in mega_test_sites.iterrows()
+    ]
     test_wt = np.array([AA_TO_IDX[r.wt_aa] for _, r in mega_test_sites.iterrows()], dtype=np.int64)
     test_evol_lp = all_feat["evol_logp"][test_idx].astype(np.float64)
-    test_ref_lp = all_feat["struct_logp"][test_idx].astype(np.float64)
+    test_ref_lp = all_ref_logp[test_idx].astype(np.float64)
 
     cal_evol_dev = fit_temperature_nll(dev_evol_lp, dev_wt)
     cal_ref_dev = fit_temperature_nll(dev_ref_lp, dev_wt)
@@ -1626,24 +1659,40 @@ def main() -> None:
         "ref_ece15_calibrated": compute_ece_multiclass(p_te_r_cal, test_wt),
     }
 
-    # FireProt-HF 928 site logits & divergence variants
-    fp_keys = json.load((FEAT_DIR / "fireprot_nonhomol_keys.json").open())
-    fp_k2i = {k: i for i, k in enumerate(fp_keys)}
-    fp_base_k2i = {
-        (Path(k.split("|")[0]).name, k.split("|")[1], int(k.split("|")[2])): i
-        for i, k in enumerate(fp_keys)
-    }
-    fp_feat = np.load(FEAT_DIR / "fireprot_nonhomol_features.npz")
+    # FireProt-HF 928 site logits & divergence variants (fall back to unified all_sites cache if split cache absent)
+    fp_keys_p = FEAT_DIR / "fireprot_nonhomol_keys.json"
+    fp_feat_p = FEAT_DIR / "fireprot_nonhomol_features.npz"
+    if fp_keys_p.exists() and fp_feat_p.exists():
+        fp_keys = json.load(fp_keys_p.open())
+        fp_feat = np.load(fp_feat_p)
+        fp_k2i = {k: i for i, k in enumerate(fp_keys)}
+        fp_parent_k2i: Dict[Tuple[str, str, str, int], int] = {}
+        fp_base_k2i: Dict[Tuple[str, str, int], int] = {}
+        for i, k in enumerate(fp_keys):
+            parts = k.rsplit("|", 2)
+            if len(parts) == 3:
+                p_k = Path(parts[0].replace("\\", "/"))
+                fp_parent_k2i.setdefault((p_k.parent.name, p_k.name, parts[1], int(parts[2])), i)
+                fp_base_k2i.setdefault((p_k.name, parts[1], int(parts[2])), i)
+    else:
+        fp_feat = all_feat
+        fp_k2i, fp_parent_k2i, fp_base_k2i = sk2i, sk_parent_k2i, sk_base_k2i
+
+    fp_ref_logp_all = fp_feat["struct_logp"] if "struct_logp" in fp_feat.files else fp_feat["ms_logp"][:, 2, :]
     fp_idx_928 = [
-        fp_k2i.get(
-            f"{BASE_DIR / 'pdb' / 'rcsb' / f'{r.pdb_id}.pdb'}|{r.chain}|{r.pos_idx}",
-            fp_base_k2i[(f"{r.pdb_id}.pdb", str(r.chain), int(r.pos_idx))],
+        _lookup_site_idx(
+            fp_k2i,
+            fp_parent_k2i,
+            fp_base_k2i,
+            str(BASE_DIR / "pdb" / "rcsb" / f"{r.pdb_id}.pdb"),
+            str(r.chain),
+            int(r.pos_idx),
         )
         for _, r in fp_site_df.iterrows()
     ]
     fp_wt_928 = np.array([AA_TO_IDX[r.wt_aa] for _, r in fp_site_df.iterrows()], dtype=np.int64)
     fp_evol_lp = fp_feat["evol_logp"][fp_idx_928].astype(np.float64)
-    fp_ref_lp = fp_feat["struct_logp"][fp_idx_928].astype(np.float64)
+    fp_ref_lp = fp_ref_logp_all[fp_idx_928].astype(np.float64)
 
     cal_evol_fp_oracle = fit_temperature_nll(fp_evol_lp, fp_wt_928)
     cal_ref_fp_oracle = fit_temperature_nll(fp_ref_lp, fp_wt_928)
@@ -1671,19 +1720,19 @@ def main() -> None:
     fp_site_df["p_ref_wt"] = p_fp_r0[np.arange(928), fp_wt_928]
 
     # TP53 194 site logits & divergence variants
-    sk_base_k2i = {
-        (Path(k.split("|")[0]).name, k.split("|")[1], int(k.split("|")[2])): i
-        for i, k in enumerate(site_keys)
-    }
     tp_idx_194 = [
-        sk2i.get(
-            f"{BASE_DIR / 'pdb' / 'rcsb' / '2OCJ.pdb'}|A|{i}",
-            sk_base_k2i[("2OCJ.pdb", "A", i)],
+        _lookup_site_idx(
+            sk2i,
+            sk_parent_k2i,
+            sk_base_k2i,
+            str(BASE_DIR / "pdb" / "rcsb" / "2OCJ.pdb"),
+            "A",
+            i,
         )
         for i in range(194)
     ]
     tp_evol_lp = all_feat["evol_logp"][tp_idx_194].astype(np.float64)
-    tp_ref_lp = all_feat["struct_logp"][tp_idx_194].astype(np.float64)
+    tp_ref_lp = all_ref_logp[tp_idx_194].astype(np.float64)
     cal_evol_tp_oracle = fit_temperature_nll(tp_evol_lp, tp_wt_idx)
     cal_ref_tp_oracle = fit_temperature_nll(tp_ref_lp, tp_wt_idx)
     tp_divs = compute_kl_and_divergence_variants(
