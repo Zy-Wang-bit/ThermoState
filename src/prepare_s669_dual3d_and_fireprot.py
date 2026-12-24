@@ -336,10 +336,17 @@ def write_clean_single_chain_pdb(pdb_path: str, chain_id: str, out_pdb: Path) ->
 
 def build_s669_dual3d_structures(foldx_bin: str, gpu_id: int = 0, workers: int = 16) -> pd.DataFrame:
     """Build FoldX 5.1 mutant models and relax locally in OpenMM 8.2 (Amber14/GBn2)."""
-    import openmm
-    import openmm.app as app
-    import openmm.unit as unit
-    import pdbfixer
+    try:
+        import openmm
+        import openmm.app as app
+        import openmm.unit as unit
+        import pdbfixer
+    except ImportError as exc:
+        raise ImportError(
+            "Building S669 Dual-3D relaxed mutant structures requires `openmm` and `pdbfixer` "
+            "(optional dependencies in requirements.txt). Install via conda/pip (`conda install -c conda-forge openmm pdbfixer`) "
+            "or re-run with `--skip_s669_openmm` to curate FireProt-HF only."
+        ) from exc
     from Bio.Data.IUPACData import protein_letters_1to3
 
     proc_dir = BASE_DIR / "data" / "processed"

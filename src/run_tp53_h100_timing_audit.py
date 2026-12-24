@@ -175,6 +175,12 @@ def main() -> None:
     parser.add_argument("--n_runs", type=int, default=10)
     parser.add_argument("--n_warmup", type=int, default=3)
     parser.add_argument(
+        "--ckpt_dir",
+        type=str,
+        default=str(BASE_DIR / "checkpoints"),
+        help="Directory containing 5-fold ThermoState checkpoints (thermostate_fold0..4.pt or full_fold0..4.pt).",
+    )
+    parser.add_argument(
         "--out",
         type=str,
         default=str(BASE_DIR / "results" / "r3_m3_timing_breakdown.json"),
@@ -215,13 +221,19 @@ def main() -> None:
     ms_load_mpnns = (time.perf_counter() - t_m0) * 1000.0
 
     t_ts0 = time.perf_counter()
-    ckpt_dir = BASE_DIR / "checkpoints"
+    ckpt_dir = Path(args.ckpt_dir)
     mpnn_020 = mpnn_dir / "v_48_020.pt"
     models_full: List[ThermoStateAblation] = []
     for f_i in range(5):
         cp = ckpt_dir / f"thermostate_fold{f_i}.pt"
-        m = ThermoStateAblation(variant="full", mpnn_ckpt_path=mpnn_020).to(device)
-        m.load_state_dict(torch.load(cp, map_location=device, weights_only=True), strict=True)
+        if not cp.exists():
+            alt_cp = ckpt_dir / f"full_fold{f_i}.pt"
+            if alt_cp.exists():
+                cp = alt_cp
+        m = ThermoStateAblation(variant="full", mpnn_ckpt_path=mpnn_020 if mpnn_020.exists() else None).to(device)
+        raw_sd = torch.load(cp, map_location=device, weights_only=True)
+        sd_load = {k.replace("core.", "", 1): v for k, v in raw_sd.items()} if any(k.startswith("core.") for k in raw_sd) else raw_sd
+        m.load_state_dict(sd_load, strict=True)
         m.set_mpnn_trainable(False)
         if m.use_struct and m.tune_mpnn:
             m.mpnn_adapter.is_active_ft = True

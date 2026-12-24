@@ -54,10 +54,29 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 from scipy.stats import pearsonr, spearmanr
-from sklearn.metrics import average_precision_score, roc_auc_score
 
 BASE_DIR = Path(os.environ.get("THERMO_BASE_DIR", Path(__file__).resolve().parent.parent))
 RES_DIR = BASE_DIR / "results"
+
+
+def _read_proc_table(proc_dir: Path, stem: str) -> pd.DataFrame:
+    csv_p = proc_dir / f"{stem}.csv"
+    if csv_p.exists():
+        return pd.read_csv(csv_p)
+    pq_p = proc_dir / f"{stem}.parquet"
+    if pq_p.exists():
+        return pd.read_parquet(pq_p)
+    raise FileNotFoundError(f"Neither {csv_p} nor {pq_p} found.")
+
+
+def average_precision_score(y_true, y_score):
+    from sklearn.metrics import average_precision_score as _aps
+    return _aps(y_true, y_score)
+
+
+def roc_auc_score(y_true, y_score):
+    from sklearn.metrics import roc_auc_score as _ras
+    return _ras(y_true, y_score)
 
 AA20 = "ACDEFGHIKLMNPQRSTVWY"
 AA_TO_IDX = {aa: idx for idx, aa in enumerate(AA20)}
@@ -500,46 +519,65 @@ def _rasp_env_worker_top(args: Tuple[str, str, List[int], str]) -> Tuple[Tuple[s
 
 def extract_or_load_h100_supplement(base_dir: Path, gpu_id: int = 0) -> Dict[str, np.ndarray]:
     """
-    When executed on `h100` (where raw `features/`, `data/`, and `_legacy_archive/` reside),
-    collects / computes all supplemental baseline predictions not stored in local summary CSVs:
-      - ThermoMPNN on `mega_test` (`N = 28,172`) and `ssym_dir` (`N = 342`)
-      - Zero-Shot ESM-2 3B on `mega_test`, `s669`, and `ssym_dir`
+    Collects / computes supplemental baseline predictions stored in `results/` or extracted from
+    local `features/` and `data/`:
+      - ThermoMPNN on `mega_test` (`N = 28,172`), `ssym_dir` (`N = 342`), and `tp53` (`N = 42`)
+      - Zero-Shot ESM-2 3B on `mega_test`, `s669`, `ssym_dir`, and `tp53`
       - FoldX on `s669` (`N = 667` valid) and `ssym_dir` (`N = 342` valid)
       - Official 10-model RaSP across all 5 benchmarks (`fireprot_hf`, `s669`, `ssym_dir`, `tp53`, `mega_test`)
       - Official SPURS, ProteinDPO, FAMPNN, and non-overlapping JanusDDG on `mega_test` (`N = 28,172`)
     """
-    arch_dir = base_dir / "_legacy_archive" / "results_archived_153833"
     feat_dir = base_dir / "features"
     proc_dir = base_dir / "data" / "processed"
     res_dir = base_dir / "results"
 
     supp: Dict[str, np.ndarray] = {}
-    if not (arch_dir.exists() and feat_dir.exists() and proc_dir.exists()):
-        return supp
-
-    print("[Supplement] Loading cached h100 baseline archives (ThermoMPNN, ZS-ESM2, FoldX)...")
-    # 1. ThermoMPNN on mega_test, ssym_dir, tp53
+    # 1. ThermoMPNN on mega_test, ssym_dir, tp53 (from results/)
     for bkey, fname in [
         ("mega_test__thermompnn", "thermompnn_mega_test.csv"),
         ("ssym_dir__thermompnn", "thermompnn_ssym_dir.csv"),
         ("tp53__thermompnn", "thermompnn_tp53.csv"),
     ]:
-        fpath = arch_dir / fname
+        fpath = res_dir / fname
         if fpath.exists():
             supp[bkey] = pd.read_csv(fpath)["thermompnn_pred"].values.astype(np.float64)
+
+    if not ((feat_dir / "all_sites_features.npz").exists() and (feat_dir / "site_keys.json").exists() and proc_dir.exists()):
+        return supp
+
+    print("[Supplement] Loading cached feature & baseline archives (ThermoMPNN, ZS-ESM2, FoldX)...")
 
     # 2. Zero-Shot ESM-2 3B from cached masked-marginal log-probabilities
     npz_feat = np.load(feat_dir / "all_sites_features.npz")
     site_keys = json.loads((feat_dir / "site_keys.json").read_text())
     skey_to_idx = {k: i for i, k in enumerate(site_keys)}
+    skey_parent_to_idx: Dict[Tuple[str, str, str, int], int] = {}
+    skey_base_to_idx: Dict[Tuple[str, str, int], int] = {}
+    for k_s, idx_s in skey_to_idx.items():
+        parts = k_s.rsplit("|", 2)
+        if len(parts) == 3:
+            p_s = Path(parts[0].replace("\\", "/"))
+            skey_parent_to_idx.setdefault((p_s.parent.name, p_s.name, parts[1], int(parts[2])), idx_s)
+            skey_base_to_idx.setdefault((p_s.name, parts[1], int(parts[2])), idx_s)
+
+    def _resolve_skey(pdb_p: str, ch_s: str, pos_i: int) -> int:
+        exact = f"{pdb_p}|{ch_s}|{pos_i}"
+        if exact in skey_to_idx:
+            return skey_to_idx[exact]
+        p_q = Path(str(pdb_p).replace("\\", "/"))
+        pk = (p_q.parent.name, p_q.name, ch_s, pos_i)
+        if pk in skey_parent_to_idx:
+            return skey_parent_to_idx[pk]
+        return skey_base_to_idx[(p_q.name, ch_s, pos_i)]
+
     for b_csv, out_key in [
         ("mega_test", "mega_test__zs_esm2"),
         ("s669", "s669_dir__zs_esm2"),
         ("ssym_dir", "ssym_dir__zs_esm2"),
         ("tp53", "tp53__zs_esm2"),
     ]:
-        dfb = pd.read_csv(proc_dir / f"{b_csv}.csv")
-        s_idx = [skey_to_idx[f"{r.pdb_path}|{r.chain}|{r.pos_idx}"] for r in dfb.itertuples(index=False)]
+        dfb = _read_proc_table(proc_dir, b_csv)
+        s_idx = [_resolve_skey(str(r.pdb_path), str(r.chain), int(r.pos_idx)) for r in dfb.itertuples(index=False)]
         wt_i = np.array([AA_TO_IDX[a] for a in dfb["wt_aa"]])
         mt_i = np.array([AA_TO_IDX[a] for a in dfb["mt_aa"]])
         elp = npz_feat["evol_logp"][s_idx]
@@ -586,10 +624,10 @@ def extract_or_load_h100_supplement(base_dir: Path, gpu_id: int = 0) -> Dict[str
             env_cache: Dict[Tuple[str, str], Dict[int, np.ndarray]] = pickle.load(fh)
 
         df_fp = pd.read_csv(res_dir / "preds_thermostate_fireprot_hf.csv")
-        df_mg = pd.read_csv(proc_dir / "mega_test.csv")
-        df_s6 = pd.read_csv(proc_dir / "s669.csv")
-        df_ss = pd.read_csv(proc_dir / "ssym_dir.csv")
-        df_tp = pd.read_csv(proc_dir / "tp53.csv")
+        df_mg = _read_proc_table(proc_dir, "mega_test")
+        df_s6 = _read_proc_table(proc_dir, "s669")
+        df_ss = _read_proc_table(proc_dir, "ssym_dir")
+        df_tp = _read_proc_table(proc_dir, "tp53")
 
         # Extract any missing (pdb_path, chain, pos_idx) environments BEFORE importing torch/CUDA (using 'spawn' to avoid fork deadlocks!)
         missing_tasks: Dict[Tuple[str, str], set] = {}
@@ -751,8 +789,8 @@ def extract_or_load_h100_supplement(base_dir: Path, gpu_id: int = 0) -> Dict[str
         torch.load = lambda *a, **kw: _orig_load(*a, **{**kw, "weights_only": False})
 
         device = torch.device(f"cuda:{gpu_id}" if torch.cuda.is_available() else "cpu")
-        df_mg = pd.read_csv(proc_dir / "mega_test.csv")
-        df_tp = pd.read_csv(proc_dir / "tp53.csv")
+        df_mg = _read_proc_table(proc_dir, "mega_test")
+        df_tp = _read_proc_table(proc_dir, "tp53")
 
         with tempfile.TemporaryDirectory(prefix="mega28_clean_") as tmp_clean:
             tmp_clean_p = Path(tmp_clean)
@@ -1107,8 +1145,14 @@ def assemble_benchmarks(res_dir: Path, supp: Dict[str, np.ndarray]) -> List[Dict
     else:
         tp_df = pd.read_csv(res_dir / "preds_thermostate_tp53.csv")
         tp_ts_pred = tp_df["ddG_pred"].values.astype(np.float64)
-        tp_tm_pred = supp["tp53__thermompnn"]
-        tp_zs_pred = supp["tp53__zs_esm2"]
+        tm_tp_csv = res_dir / "thermompnn_tp53.csv"
+        if "tp53__thermompnn" in supp:
+            tp_tm_pred = supp["tp53__thermompnn"]
+        elif tm_tp_csv.exists():
+            tp_tm_pred = pd.read_csv(tm_tp_csv)["thermompnn_pred"].values.astype(np.float64)
+        else:
+            tp_tm_pred = None
+        tp_zs_pred = supp.get("tp53__zs_esm2")
         tp_y = tp_df["ddG"].values.astype(np.float64)
         tp_pids = tp_df["prot_id"].astype(str).values
     assert len(tp_df) == 42
@@ -1117,13 +1161,17 @@ def assemble_benchmarks(res_dir: Path, supp: Dict[str, np.ndarray]) -> List[Dict
     tp_methods = [
         ("thermostate", "ThermoState (5-Fold)", tp_ts_pred, True, False, "tp53_42muts_comparison.csv:ddG_pred", +1),
         ("spurs", "SPURS", tp_26["spurs_ddG"].values.astype(np.float64), True, False, "preds_2025_2026_tp53.csv:spurs_ddG", +1),
-        ("thermompnn", "ThermoMPNN", tp_tm_pred, True, False, "tp53_42muts_comparison.csv:thermompnn_ddG", +1),
+    ]
+    if tp_tm_pred is not None:
+        tp_methods.append(("thermompnn", "ThermoMPNN", tp_tm_pred, True, False, "tp53_42muts_comparison.csv:thermompnn_ddG", +1))
+    tp_methods.extend([
         ("proteindpo", "ProteinDPO", tp_26["proteindpo_score"].values.astype(np.float64), False, False, "preds_2025_2026_tp53.csv:proteindpo_score", +1),
         ("fampnn", "FAMPNN", tp_26["fampnn_score"].values.astype(np.float64), False, False, "preds_2025_2026_tp53.csv:fampnn_score", +1),
-    ]
+    ])
     if "tp53__rasp" in supp:
         tp_methods.append(("rasp", "RaSP", supp["tp53__rasp"], True, False, "official_10model_RaSP:tp53", +1))
-    tp_methods.append(("zs_esm2", "Zero-Shot ESM-2 3B", tp_zs_pred, False, False, "tp53_42muts_comparison.csv:zs_esm2_3b", +1))
+    if tp_zs_pred is not None:
+        tp_methods.append(("zs_esm2", "Zero-Shot ESM-2 3B", tp_zs_pred, False, False, "tp53_42muts_comparison.csv:zs_esm2_3b", +1))
     tp_methods.append(
         ("janusddg_overlapping_ref", "JanusDDG (Overlaps S2648 2OCJ)", tp_26["janusddg_ddG"].values.astype(np.float64), True, True, "preds_2025_2026_tp53.csv:janusddg_ddG", +1)
     )

@@ -8,6 +8,7 @@ Mega-Scale training/validation scaffolds and held-out benchmark sets.
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import json
 import os
@@ -208,6 +209,11 @@ def compute_max_seq_identity(seq_a: str, test_seqs: List[str], aligner: Pairwise
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Download RCSB PDB structures and build processed benchmark .parquet/.csv tables."
+    )
+    parser.parse_args()
+
     PDB_RCSB_DIR.mkdir(parents=True, exist_ok=True)
     PROC_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -538,14 +544,18 @@ def main():
         f"val={len(df_mega_val)} ({df_mega_val['prot_id'].nunique()} scaffolds)"
     )
 
-    # Save all processed benchmark tables and summary metadata
-    df_mega_train.to_parquet(PROC_DIR / "mega_train.parquet", index=False)
-    df_mega_val.to_parquet(PROC_DIR / "mega_val.parquet", index=False)
-    df_mega_test.to_parquet(PROC_DIR / "mega_test.parquet", index=False)
-    df_s669_clean.to_parquet(PROC_DIR / "s669.parquet", index=False)
-    df_ssym_dir.to_parquet(PROC_DIR / "ssym_dir.parquet", index=False)
-    df_ssym_inv.to_parquet(PROC_DIR / "ssym_inv.parquet", index=False)
-    df_p53.to_parquet(PROC_DIR / "tp53.parquet", index=False)
+    # Save all processed benchmark tables (.parquet + .csv) and summary metadata
+    for stem, df_out in (
+        ("mega_train", df_mega_train),
+        ("mega_val", df_mega_val),
+        ("mega_test", df_mega_test),
+        ("s669", df_s669_clean),
+        ("ssym_dir", df_ssym_dir),
+        ("ssym_inv", df_ssym_inv),
+        ("tp53", df_p53),
+    ):
+        df_out.to_parquet(PROC_DIR / f"{stem}.parquet", index=False)
+        df_out.to_csv(PROC_DIR / f"{stem}.csv", index=False)
 
     summary = {
         "mega_train": {"mutations": len(df_mega_train), "proteins": int(df_mega_train["prot_id"].nunique())},

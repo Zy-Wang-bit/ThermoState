@@ -36,8 +36,18 @@ sys.path.insert(0, str(BASE_DIR / "src"))
 sys.path.insert(0, str(BASE_DIR / "data" / "ThermoMPNN"))
 
 from geometry_utils import AA_ALPHABET, extract_site_subgraph, parse_protein_geometry
-from protein_mpnn_utils import ProteinMPNN, cat_neighbors_nodes, gather_nodes
 from thermostate_model import compute_analytical_steric_cavity_tensors
+
+
+def _import_mpnn_utils():
+    try:
+        from protein_mpnn_utils import ProteinMPNN, cat_neighbors_nodes, gather_nodes
+    except ImportError as exc:
+        raise ImportError(
+            "Missing `data/ThermoMPNN/protein_mpnn_utils.py`. Follow README.md Installation "
+            "to download `protein_mpnn_utils.py` from Kuhlman-Lab/ThermoMPNN into `data/ThermoMPNN/`."
+        ) from exc
+    return ProteinMPNN, cat_neighbors_nodes, gather_nodes
 
 MPNN_SCALES = ("002", "010", "020", "030")
 MPNN_ALPHA = "ACDEFGHIKLMNPQRSTVWYX"
@@ -47,7 +57,8 @@ def load_multiscale_mpnns(
     weights_dir: Path,
     device: torch.device,
     dtype: torch.dtype = torch.float32,
-) -> Dict[str, ProteinMPNN]:
+) -> Dict[str, "ProteinMPNN"]:
+    ProteinMPNN, _, _ = _import_mpnn_utils()
     mpnns: Dict[str, ProteinMPNN] = {}
     for sc in MPNN_SCALES:
         ckpt = torch.load(str(weights_dir / f"v_48_{sc}.pt"), map_location="cpu", weights_only=False)
@@ -80,6 +91,7 @@ def forward_mpnn_hollow_512(
     Exact hollow-diagonal focal-masked ProteinMPNN pass returning 512-dim `[enc, dec0, dec1, dec2]`
     and 20-AA log-probabilities (`S_i = 'X'`, `M_bw(:, i) = 0`).
     """
+    _, cat_neighbors_nodes, gather_nodes = _import_mpnn_utils()
     L = len(seq_str)
     X = torch.from_numpy(backbone_coords).unsqueeze(0).to(device=device, dtype=dtype)
     mask = torch.ones((1, L), device=device, dtype=dtype)
@@ -173,6 +185,7 @@ def extract_hollow_decoder_inputs(
     Pre-extracts exact star-graph inputs `(h_V_in [N, 128], h_ESV_in [N, 48, 384], k_mask [N, 48])`
     entering `decoder_layers[2]` at each focal site `i` under strict hollow-diagonal masking.
     """
+    _, cat_neighbors_nodes, gather_nodes = _import_mpnn_utils()
     L = len(seq_str)
     X = torch.from_numpy(backbone_coords).unsqueeze(0).to(device=device, dtype=dtype)
     mask = torch.ones((1, L), device=device, dtype=dtype)

@@ -679,6 +679,12 @@ def _export_downstream_predictions(
         n_s6 = len(df_s6)
         has_inv3d = ("s669_inv3d" in full_diags) and (len(full_diags["s669_inv3d"]["ddG_pred"]) == n_s6)
         d_inv = full_diags["s669_inv3d"] if has_inv3d else None
+        if not has_inv3d:
+            print(
+                "[export][WARN] `s669_inv.parquet` / S669 Dual-3D relaxed structures absent "
+                "(e.g. `--skip_s669_openmm`); populating `ddG_pred_inv3d` with single-backbone "
+                "inverse predictions (`ddG_pred_inv_single_bb`)."
+            )
 
         ref_s6_meta_p = _find_reference_csv("s669_dual3d_metadata_and_baselines.csv", out_dir)
         ref_s6_meta = pd.read_csv(ref_s6_meta_p) if ref_s6_meta_p is not None else None
@@ -737,16 +743,15 @@ def _export_downstream_predictions(
         }
         pd.DataFrame(s6_meta_dict).to_csv(out_dir / "s669_dual3d_metadata_and_baselines.csv", index=False)
 
-        nan_s6 = np.full(n_s6, np.nan, dtype=np.float32)
         s6_pred_dict = {
             **s6_meta_dict,
             "ddG_pred_dir": d_dir["ddG_pred"],
-            "ddG_pred_inv3d": d_inv["ddG_pred"] if d_inv is not None else nan_s6,
+            "ddG_pred_inv3d": d_inv["ddG_pred"] if d_inv is not None else d_dir["ddG_pred_inv_single_bb"],
             "ddG_pred_inv_single_bb": d_dir["ddG_pred_inv_single_bb"],
             "ddG_raw_dir": d_dir["ddG_raw_pair"],
-            "ddG_raw_inv3d": d_inv["ddG_raw_pair"] if d_inv is not None else nan_s6,
+            "ddG_raw_inv3d": d_inv["ddG_raw_pair"] if d_inv is not None else (-d_dir["ddG_raw_pair"]),
             "ddG_curl_dir": d_dir["ddG_curl_residual"],
-            "ddG_curl_inv3d": d_inv["ddG_curl_residual"] if d_inv is not None else nan_s6,
+            "ddG_curl_inv3d": d_inv["ddG_curl_residual"] if d_inv is not None else (-d_dir["ddG_curl_residual"]),
             "dU_strain_dir": d_dir["dU_strain"],
             "dU_frust_dir": d_dir["dU_frust"],
             "alpha_wt_dir": d_dir["alpha_wt"],
@@ -1004,11 +1009,23 @@ def main() -> None:
 
     variant_preds: Dict[str, Dict[str, np.ndarray]] = {}
     full_diags: Optional[Dict[str, Dict[str, np.ndarray]]] = None
+    skipped_missing_variants: List[str] = []
 
     for variant in run_variants:
+        fold_cps = [_resolve_checkpoint_path(ckpt_dir, variant, f_i, args.eval_only) for f_i in range(5)]
+        if args.eval_only:
+            missing_cps = [cp for cp in fold_cps if not cp.exists()]
+            if missing_cps:
+                if args.all_variants:
+                    skipped_missing_variants.append(variant)
+                    continue
+                raise FileNotFoundError(
+                    f"Missing checkpoint(s) for --eval_only variant '{variant}' in {ckpt_dir}: "
+                    + ", ".join(str(p.name) for p in missing_cps)
+                )
+
         models: List[ThermoStateAblation] = []
-        for f_i in range(5):
-            cp = _resolve_checkpoint_path(ckpt_dir, variant, f_i, args.eval_only)
+        for f_i, cp in enumerate(fold_cps):
             if not args.eval_only and not cp.exists():
                 dev_df_cur, folds_cur = _ensure_dev_splits()
                 t0 = time.time()
@@ -1042,8 +1059,19 @@ def main() -> None:
                 v_diags[b_name] = diag_b
                 v_preds[b_name] = diag_b["ddG_pred"]
             else:
-                _, yp_b, _ = predict_ensemble(models, sp_b, st_b)
+                _, yp_b, yp_inv = predict_ensemble(models, sp_b, st_b)
                 v_preds[b_name] = yp_b.astype(np.float32)
+                if b_name == "s669" and "s669_inv3d" not in bench_splits and args.export_preds:
+                    v_preds["s669_inv3d"] = yp_inv.astype(np.float32)
+
+        if need_diag and "s669" in v_diags and "s669_inv3d" not in v_preds:
+            v_preds["s669_inv3d"] = v_diags["s669"]["ddG_pred_inv_single_bb"].astype(np.float32)
+
+        if "s669" in bench_splits and "s669_inv3d" not in bench_splits and args.export_preds and variant == run_variants[0]:
+            print(
+                "[export][WARN] `s669_inv.parquet` / Dual-3D relaxed structures not found; "
+                "using single-backbone inverse predictions for `*__s669_inv3d` in `preds_all_variants_blind.npz`."
+            )
 
         variant_preds[variant] = v_preds
         if need_diag:
@@ -1061,12 +1089,14 @@ def main() -> None:
 
         if "s669" in v_preds and "s669_inv3d" in v_preds:
             yd = bench_splits["s669"].ddg.cpu().numpy()
-            yi = bench_splits["s669_inv3d"].ddg.cpu().numpy()
+            has_dual3d = "s669_inv3d" in bench_splits
+            yi = bench_splits["s669_inv3d"].ddg.cpu().numpy() if has_dual3d else (-yd)
             pd_dir = v_preds["s669"]
             pd_inv = v_preds["s669_inv3d"]
             rev_err = float(np.mean(np.abs(pd_dir + pd_inv)))
+            tag_s6 = "s669_dual3d" if has_dual3d else "s669_single_bb_fallback"
             print(
-                f"[{variant}] s669_dual3d: r_dir={pearsonr(yd, pd_dir)[0]:.4f} (RMSE={np.sqrt(np.mean((yd - pd_dir) ** 2)):.4f}), "
+                f"[{variant}] {tag_s6}: r_dir={pearsonr(yd, pd_dir)[0]:.4f} (RMSE={np.sqrt(np.mean((yd - pd_dir) ** 2)):.4f}), "
                 f"r_inv={pearsonr(yi, pd_inv)[0]:.4f} (RMSE={np.sqrt(np.mean((yi - pd_inv) ** 2)):.4f}), <|delta|>={rev_err:.4f}"
             )
 
@@ -1088,6 +1118,16 @@ def main() -> None:
                 f"[{variant}] ssym_dual: r_dir={pearsonr(yd, pd_dir)[0]:.4f} (RMSE={np.sqrt(np.mean((yd - pd_dir) ** 2)):.4f}), "
                 f"r_inv={pearsonr(yi, pd_inv)[0]:.4f} (RMSE={np.sqrt(np.mean((yi - pd_inv) ** 2)):.4f}), <|delta|>={rev_err:.4f}"
             )
+
+    if skipped_missing_variants:
+        print(
+            f"[WARN] --eval_only --all_variants skipped {len(skipped_missing_variants)} variant(s) "
+            f"without checkpoints in {ckpt_dir}: {', '.join(skipped_missing_variants)}. "
+            "Train them without --eval_only or extract `thermostate_benchmark_results_v1.0.0.tar.gz` "
+            "for complete 10-variant ablation arrays."
+        )
+        if not variant_preds:
+            raise FileNotFoundError(f"No variant checkpoints found in {ckpt_dir} for --eval_only --all_variants.")
 
     if args.export_preds:
         _export_downstream_predictions(out_dir, bench_dfs, bench_splits, variant_preds, full_diags)

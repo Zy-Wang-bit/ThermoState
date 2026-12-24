@@ -471,7 +471,7 @@ query($ids: [String!]!) {
 """
 
 
-def fetch_rcsb_quality_metadata(pdb_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+def fetch_rcsb_quality_metadata(pdb_ids: Sequence[str], res_dir: Path = RES_DIR) -> Dict[str, Dict[str, Any]]:
     uniq = sorted({p.strip().upper()[:4] for p in pdb_ids})
     out: Dict[str, Dict[str, Any]] = {}
     try:
@@ -487,8 +487,97 @@ def fetch_rcsb_quality_metadata(pdb_ids: Sequence[str]) -> Dict[str, Dict[str, A
             if ent and ent.get("rcsb_id"):
                 out[ent["rcsb_id"].upper()] = ent
     except Exception as exc:
-        print(f"[WARN] RCSB GraphQL query unavailable ({exc}); relying on local PDB/mmCIF headers.")
+        print(f"[WARN] RCSB GraphQL query unavailable ({exc}); checking cached JSON metadata and local PDB/mmCIF headers.")
+        r2_p = res_dir / "r2_length_oligomer_stratification.json"
+        if r2_p.exists():
+            try:
+                r2_raw = json.loads(r2_p.read_text())
+                for recs in (r2_raw.get("per_protein_manifest") or {}).values():
+                    if not isinstance(recs, list):
+                        continue
+                    for rec in recs:
+                        pid = str(rec.get("pdb_id") or "").upper()[:4]
+                        meth = str(rec.get("experimental_method") or "").strip()
+                        if pid and pid in uniq and meth:
+                            out.setdefault(pid, {"rcsb_id": pid, "exptl": [{"method": meth}]})
+            except Exception:
+                pass
+        r3_p = res_dir / "r3_frustration_physical_validation.json"
+        if r3_p.exists():
+            try:
+                r3_raw = json.loads(r3_p.read_text())
+                nmr_ids = (
+                    (r3_raw.get("metadata") or {})
+                    .get("structural_provenance_notes", {})
+                    .get("fireprot_hf_nmr_prot_ids")
+                    or []
+                )
+                for prot_id in nmr_ids:
+                    pid = str(prot_id)[:4].upper()
+                    if pid in uniq:
+                        out.setdefault(pid, {"rcsb_id": pid, "exptl": [{"method": "SOLUTION NMR"}]})
+            except Exception:
+                pass
     return out
+
+
+def _write_clean_1toL_single_chain_pdb(src_pdb: Path, requested_chain: str, out_pdb: Path) -> str:
+    """Extract target chain heavy atoms and renumber standard (+ MSE->MET) resolved residues 1..L."""
+    from Bio.PDB import PDBParser
+    from Bio.SeqUtils import seq1
+
+    parser = PDBParser(QUIET=True)
+    struct = parser.get_structure("wt", str(src_pdb))
+    model = next(struct.get_models())
+    target_chain = None
+    if requested_chain in model:
+        target_chain = model[requested_chain]
+    else:
+        for ch in model:
+            if ch.id.upper() == requested_chain.upper():
+                target_chain = ch
+                break
+        if target_chain is None:
+            target_chain = list(model.get_chains())[0]
+
+    lines, seq_chars = [], []
+    atom_serial, res_num = 1, 0
+    for res in target_chain:
+        hetflag, rname = res.id[0], res.resname.strip().upper()
+        if (hetflag != " " and rname != "MSE") or "CA" not in res:
+            continue
+        aa = "M" if rname == "MSE" else seq1(rname, custom_map={"MSE": "M"})
+        if aa not in AA_TO_IDX:
+            continue
+        res_num += 1
+        seq_chars.append(aa)
+        out_rname = "MET" if rname == "MSE" else rname
+        seen_anames = set()
+        for atom in res:
+            if atom.is_disordered():
+                atom = atom.disordered_get()
+            aname = atom.get_name().strip()
+            elem = (atom.element or aname[0]).strip().upper()
+            if elem in ("H", "D"):
+                continue
+            if rname == "MSE" and aname == "SE":
+                aname, elem = "SD", "S"
+            if aname in seen_anames:
+                continue
+            seen_anames.add(aname)
+            x, y, z = atom.coord
+            bfac = float(atom.get_bfactor()) if atom.get_bfactor() is not None else 20.0
+            occ = float(atom.get_occupancy()) if atom.get_occupancy() is not None else 1.0
+            aname_fmt = f" {aname:<3s}" if len(aname) < 4 else f"{aname:4s}"
+            lines.append(
+                f"ATOM  {atom_serial:5d} {aname_fmt} {out_rname:>3s} A{res_num:4d}    "
+                f"{x:8.3f}{y:8.3f}{z:8.3f}{occ:6.2f}{bfac:6.2f}          {elem:>2s}\n"
+            )
+            atom_serial += 1
+    lines.append("TER\nEND\n")
+    out_pdb.parent.mkdir(parents=True, exist_ok=True)
+    out_pdb.write_text("".join(lines))
+    return "".join(seq_chars)
 
 
 def parse_pdb_or_cif_quality_headers(pdb_id: str, rcsb_dir: Path) -> Dict[str, Any]:
@@ -1787,6 +1876,8 @@ def main() -> None:
             pos_list = sorted(fp_site_df.loc[fp_site_df["prot_id"] == prot_id, "pos_idx"].astype(int).tolist())
 
         clean_pdb = PDB_CLEAN_DIR / f"{prot_id}.pdb"
+        if not (clean_pdb.exists() and clean_pdb.stat().st_size > 500):
+            _write_clean_1toL_single_chain_pdb(PDB_RCSB_DIR / f"{pid}.pdb", ch, clean_pdb)
         assert clean_pdb.exists(), f"Missing clean single-chain PDB: {clean_pdb}"
         pyrosetta_jobs.append(
             {

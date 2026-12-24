@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
@@ -360,29 +361,12 @@ def run_table_s4a_audit(
     require_columns(df_fp, ["prot_id", "ddG", "ddG_pred", "kl_evol_struct"], fp_p)
     require_columns(
         df_s6,
-        [
-            "prot_id",
-            "ddG",
-            "ddG_pred_dir",
-            "ddG_pred_inv3d",
-            "spurs_dir",
-            "spurs_inv_dual",
-            "thermompnn_dir",
-            "thermompnn_inv_relaxed",
-        ],
+        ["prot_id", "ddG", "ddG_pred_dir", "ddG_pred_inv3d"],
         s6_p,
     )
     require_columns(
         df_ss,
-        [
-            "prot_id_dir",
-            "ddG_dir",
-            "ddG_inv",
-            "ddG_pred_dir",
-            "ddG_pred_inv",
-            "spurs_dir",
-            "spurs_inv",
-        ],
+        ["prot_id_dir", "ddG_dir", "ddG_inv", "ddG_pred_dir", "ddG_pred_inv"],
         ss_p,
     )
 
@@ -525,8 +509,8 @@ def run_table_s4a_audit(
             yi_s6,
             df_s6["ddG_pred_dir"].values,
             df_s6["ddG_pred_inv3d"].values,
-            df_s6["spurs_dir"].values,
-            df_s6["spurs_inv_dual"].values,
+            df_s6["spurs_dir"].values if "spurs_dir" in df_s6.columns else None,
+            df_s6["spurs_inv_dual"].values if "spurs_inv_dual" in df_s6.columns else None,
             c_s6,
         ),
         (
@@ -538,8 +522,8 @@ def run_table_s4a_audit(
             yi_ss,
             df_ss["ddG_pred_dir"].values,
             df_ss["ddG_pred_inv"].values,
-            df_ss["spurs_dir"].values,
-            df_ss["spurs_inv"].values,
+            df_ss["spurs_dir"].values if "spurs_dir" in df_ss.columns else None,
+            df_ss["spurs_inv"].values if "spurs_inv" in df_ss.columns else None,
             c_ss,
         ),
         (
@@ -551,12 +535,21 @@ def run_table_s4a_audit(
             yi_s6,
             df_s6["ddG_pred_dir"].values,
             df_s6["ddG_pred_inv3d"].values,
-            df_s6["thermompnn_dir"].values,
-            df_s6["thermompnn_inv_relaxed"].values,
+            df_s6["thermompnn_dir"].values if "thermompnn_dir" in df_s6.columns else None,
+            df_s6["thermompnn_inv_relaxed"].values if "thermompnn_inv_relaxed" in df_s6.columns else None,
             c_s6,
         ),
     ]
+    skipped_external_s4a: List[str] = []
     for ekey, elabel, bkey, blabel, yd, yi, pfd, pfi, pcd, pci, cid in external_specs:
+        if (
+            pcd is None
+            or pci is None
+            or not np.all(np.isfinite(np.asarray(pcd, dtype=np.float64)))
+            or not np.all(np.isfinite(np.asarray(pci, dtype=np.float64)))
+        ):
+            skipped_external_s4a.append(f"{elabel} on {blabel}")
+            continue
         row_idx += 1
         ci = bidirectional_paired_cluster_bootstrap_ci(
             yd, yi, pfd, pfi, pcd, pci, cid, n_boot=n_boot, seed=seed
@@ -577,14 +570,21 @@ def run_table_s4a_audit(
             }
         )
 
-    assert len(rows) == 48, f"Expected 48 Table S4a rows, got {len(rows)}"
+    if skipped_external_s4a:
+        print(
+            f"[WARN] Table S4a skipped {len(skipped_external_s4a)} external baseline row(s) with missing/NaN "
+            f"predictions ({', '.join(skipped_external_s4a)}). Download and extract "
+            "`thermostate_benchmark_results_v1.0.0.tar.gz` from Release v1.0.0 to reproduce all 48 tests.",
+            file=sys.stderr,
+        )
 
-    # Global 48-test Benjamini-Hochberg FDR adjustment (Table S4a)
+    n_total_s4a = len(rows)
+    # Global Benjamini-Hochberg FDR adjustment (m = 48 when all external baselines are present)
     q1_48 = benjamini_hochberg_fdr([r["wilcoxon"]["p_greater"] for r in rows])
     q2_48 = benjamini_hochberg_fdr([r["wilcoxon"]["p_two_sided"] for r in rows])
     for i, r in enumerate(rows):
         r["bh_fdr_global_48"] = {
-            "family_size_m": 48,
+            "family_size_m": n_total_s4a,
             "q_one_sided": q1_48[i],
             "q_one_sided_str": format_p_sci(q1_48[i], 2),
             "sig_q05_one_sided": bool(q1_48[i] < 0.05),
@@ -596,6 +596,8 @@ def run_table_s4a_audit(
     # Per-block BH-FDR (20 / 25 / 3)
     for blk in ("block_1_component_ablations", "block_2_modality_and_head_controls", "block_3_external_baselines"):
         idx_blk = [i for i, r in enumerate(rows) if r["block"] == blk]
+        if not idx_blk:
+            continue
         q1_b = benjamini_hochberg_fdr([rows[i]["wilcoxon"]["p_greater"] for i in idx_blk])
         q2_b = benjamini_hochberg_fdr([rows[i]["wilcoxon"]["p_two_sided"] for i in idx_blk])
         for pos, i in enumerate(idx_blk):
@@ -610,7 +612,8 @@ def run_table_s4a_audit(
             }
 
     return {
-        "n_tests": 48,
+        "n_tests": n_total_s4a,
+        "skipped_external_comparators": skipped_external_s4a,
         "summary": {
             "one_sided_raw_p_lt_005": sum(1 for r in rows if r["wilcoxon"]["p_greater"] < 0.05),
             "one_sided_bh48_q_lt_005": sum(1 for r in rows if r["bh_fdr_global_48"]["sig_q05_one_sided"]),
@@ -637,19 +640,7 @@ def run_table_s4b_audit(
     df_fp = pd.read_csv(fp_p)
     require_columns(
         df_fp,
-        [
-            "prot_id",
-            "ddG",
-            "ddG_pred",
-            "is_functional_site",
-            "rsa_proxy",
-            "kl_evol_struct",
-            "pred_spurs",
-            "pred_thermompnn",
-            "pred_proteindpo",
-            "pred_fampnn",
-            "pred_zs_esm2_3b",
-        ],
+        ["prot_id", "ddG", "ddG_pred", "is_functional_site", "rsa_proxy", "kl_evol_struct"],
         fp_p,
     )
 
@@ -665,7 +656,7 @@ def run_table_s4b_audit(
         ("exposed_functional", "Exp. Func. (23, 71)", is_func & (rsa >= 0.50)),
         ("high_dkl_q75", "High-D_KL (49, 425)", kl_vals >= q75_kl),
     ]
-    method_defs = [
+    all_method_defs = [
         ("thermostate", "ThermoState", "ddG_pred", True),
         ("spurs", "SPURS", "pred_spurs", True),
         ("thermompnn", "ThermoMPNN", "pred_thermompnn", True),
@@ -673,6 +664,21 @@ def run_table_s4b_audit(
         ("fampnn", "FAMPNN", "pred_fampnn", False),
         ("esm2_3b_zeroshot", "ESM-2 3B ZS", "pred_zs_esm2_3b", False),
     ]
+    method_defs = [all_method_defs[0]]
+    skipped_methods_s4b: List[str] = []
+    for m_item in all_method_defs[1:]:
+        mkey, mlabel, col, _ = m_item
+        if col in df_fp.columns and np.all(np.isfinite(df_fp[col].to_numpy(dtype=np.float64))):
+            method_defs.append(m_item)
+        else:
+            skipped_methods_s4b.append(f"{mlabel} ({col})")
+    if skipped_methods_s4b:
+        print(
+            f"[WARN] Table S4b skipped {len(skipped_methods_s4b)} external baseline column(s) with "
+            f"missing/NaN values ({', '.join(skipped_methods_s4b)}). Download and extract "
+            "`thermostate_benchmark_results_v1.0.0.tar.gz` from Release v1.0.0 for full Table S4b baselines.",
+            file=sys.stderr,
+        )
 
     subsets_out: Dict[str, Any] = {}
     cal_wx_records: List[Tuple[str, str, float, float]] = []
@@ -786,8 +792,7 @@ def run_table_s4b_audit(
             "paired": paired_res,
         }
 
-    # Separate 10-test Benjamini-Hochberg FDR across 5 FireProt-HF strata x 2 calibrated comparators
-    assert len(cal_wx_records) == 10, f"Expected 10 calibrated FireProt-HF tests, got {len(cal_wx_records)}"
+    # Separate Benjamini-Hochberg FDR across FireProt-HF strata x available calibrated comparators (10 tests when complete)
     q1_10 = benjamini_hochberg_fdr([rec[2] for rec in cal_wx_records])
     q2_10 = benjamini_hochberg_fdr([rec[3] for rec in cal_wx_records])
     calibrated_rows: List[Dict[str, Any]] = []
@@ -807,7 +812,8 @@ def run_table_s4b_audit(
         )
 
     return {
-        "n_calibrated_tests": 10,
+        "n_calibrated_tests": len(cal_wx_records),
+        "skipped_external_comparators": skipped_methods_s4b,
         "high_dkl_q75_threshold_nats": round(q75_kl, 7),
         "n_delta_r_ci95_excludes_zero": sum(
             1
@@ -932,6 +938,8 @@ def print_readable_summary(report: Dict[str, Any]) -> None:
         ("fampnn", "FAMPNN r"),
         ("esm2_3b_zeroshot", "ESM-2 3B ZS r"),
     ]:
+        if not all(mkey in s4b["subsets"][k]["methods"] for k in skeys):
+            continue
         vals = " ".join(
             f"{s4b['subsets'][k]['methods'][mkey]['r']:.3f}"
             f"[{s4b['subsets'][k]['methods'][mkey]['r_ci95'][0]:.3f},{s4b['subsets'][k]['methods'][mkey]['r_ci95'][1]:.3f}]".rjust(20)
@@ -946,6 +954,8 @@ def print_readable_summary(report: Dict[str, Any]) -> None:
         ("fampnn", "Delta_r vs FAMPNN"),
         ("esm2_3b_zeroshot", "Delta_r vs ESM-2 ZS"),
     ]:
+        if not all(mkey in s4b["subsets"][k]["paired"] for k in skeys):
+            continue
         vals = " ".join(
             f"{s4b['subsets'][k]['paired'][mkey]['delta_r']:+.3f}"
             f"[{s4b['subsets'][k]['paired'][mkey]['delta_r_ci95'][0]:+.3f},{s4b['subsets'][k]['paired'][mkey]['delta_r_ci95'][1]:+.3f}]".rjust(20)

@@ -9,6 +9,7 @@ using a three-zone horizontal layout with explicit visual encoding for:
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -31,7 +32,6 @@ from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 ROOT = Path(__file__).resolve().parent.parent
 FIG_DIR = ROOT / "figures"
 RES_DIR = ROOT / "results"
-FIG_DIR.mkdir(parents=True, exist_ok=True)
 
 plt.rcParams.update(
     {
@@ -84,6 +84,12 @@ LW_TENSOR_CARD = 0.75
 
 def extract_clean_monomer_rgba() -> np.ndarray:
     src = RES_DIR / "pymol_renders" / "panel_b_2ocj_frustration_spectrum.png"
+    if not src.exists():
+        raise FileNotFoundError(
+            f"Required PyMOL render missing: {src}. Download and extract "
+            "`thermostate_benchmark_results_v1.0.0.tar.gz` from GitHub Release v1.0.0 "
+            "before regenerating Figure 1 (refusing to overwrite figures/fig1_architecture.png with a placeholder)."
+        )
     im = Image.open(src).convert("RGBA")
     w, h = im.size
     crop = im.crop((int(w * 0.265), int(h * 0.052), int(w * 0.585), int(h * 0.495)))
@@ -915,24 +921,21 @@ def draw_backbone_oval(
         zorder=1.6,
     )
     ax.add_patch(oval)
-    try:
-        mono_rgba = extract_clean_monomer_rgba()
-        imgbox = OffsetImage(mono_rgba, zoom=zoom)
-        ab = AnnotationBbox(imgbox, (cx + img_dx, cy + img_dy), frameon=False, zorder=2.6)
-        ax.add_artist(ab)
-        ax.add_patch(
-            Circle(
-                (cx + ring_dx, cy + ring_dy),
-                ring_r,
-                facecolor="none",
-                edgecolor=CRIMSON,
-                lw=1.25,
-                ls=(0, (2, 1.2)),
-                zorder=4.5,
-            )
+    mono_rgba = extract_clean_monomer_rgba()
+    imgbox = OffsetImage(mono_rgba, zoom=zoom)
+    ab = AnnotationBbox(imgbox, (cx + img_dx, cy + img_dy), frameon=False, zorder=2.6)
+    ax.add_artist(ab)
+    ax.add_patch(
+        Circle(
+            (cx + ring_dx, cy + ring_dy),
+            ring_r,
+            facecolor="none",
+            edgecolor=CRIMSON,
+            lw=1.25,
+            ls=(0, (2, 1.2)),
+            zorder=4.5,
         )
-    except Exception:
-        ax.text(cx, cy, "3D Backbone", ha="center", va="center", fontsize=6.8, color=TEAL_DARK)
+    )
 
 
 def draw_bottom_legend(ax, fig, y_center: float = -0.10) -> None:
@@ -1609,4 +1612,7 @@ def make_fig1_architecture() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Generate Figure 1 (ThermoState architecture) in figures/.")
+    parser.parse_args()
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
     make_fig1_architecture()

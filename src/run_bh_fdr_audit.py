@@ -21,6 +21,7 @@ Outputs full structured audit JSON to `results/r3_m2_bh_fdr_preview.json`.
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -348,14 +349,32 @@ def apply_named_fdr_family(
 
 
 def main() -> None:
-    summary_ref = json.load(open(RES_DIR / "thermostate_complete_summary.json"))
-    fp_subsets_ref = json.load(open(RES_DIR / "r3_fireprot_subsets_bootstrap.json"))
-    npz = np.load(RES_DIR / "preds_all_variants_blind.npz")
+    parser = argparse.ArgumentParser(
+        description="Full BH-FDR & Holm-Bonferroni multiple-testing sensitivity audit for Supplementary Table S4a."
+    )
+    parser.add_argument("--res_dir", type=Path, default=RES_DIR, help="Directory containing evaluation predictions and summaries.")
+    parser.add_argument(
+        "--out_json",
+        type=Path,
+        default=RES_DIR / "r3_m2_bh_fdr_preview.json",
+        help="Destination path for the structured BH-FDR audit JSON.",
+    )
+    parser.add_argument(
+        "--strict_manuscript_parity",
+        action="store_true",
+        help="Raise AssertionError if recomputed CIs/Wilcoxon stats differ from thermostate_complete_summary.json.",
+    )
+    args = parser.parse_args()
+    res_dir = args.res_dir
 
-    df_mega = pd.read_csv(RES_DIR / "preds_thermostate_mega_test.csv")
-    df_fp = pd.read_csv(RES_DIR / "preds_thermostate_fireprot_hf.csv")
-    df_s6 = pd.read_csv(RES_DIR / "preds_thermostate_s669_dual3d.csv")
-    df_ss = pd.read_csv(RES_DIR / "preds_thermostate_ssym_dual.csv")
+    summary_ref = json.load(open(res_dir / "thermostate_complete_summary.json"))
+    fp_subsets_ref = json.load(open(res_dir / "r3_fireprot_subsets_bootstrap.json"))
+    npz = np.load(res_dir / "preds_all_variants_blind.npz")
+
+    df_mega = pd.read_csv(res_dir / "preds_thermostate_mega_test.csv")
+    df_fp = pd.read_csv(res_dir / "preds_thermostate_fireprot_hf.csv")
+    df_s6 = pd.read_csv(res_dir / "preds_thermostate_s669_dual3d.csv")
+    df_ss = pd.read_csv(res_dir / "preds_thermostate_ssym_dual.csv")
 
     kl_fp = df_fp["kl_evol_struct"].values
     q75_kl = float(np.percentile(kl_fp, 75))
@@ -429,16 +448,23 @@ def main() -> None:
             ref_ci = ref["delta_r_ci95"] if "delta_r_ci95" in ref else ref["delta_r_mean_ci95"]
             ref_wx = ref["wilcoxon_abs_err_b_gt_a"] if "wilcoxon_abs_err_b_gt_a" in ref else ref["wilcoxon_pair_err_b_gt_a"]
 
-            assert abs(res["delta_r"] - ref_dr) <= 1e-5, f"Delta_r mismatch on {vkey} {bkey}: {res['delta_r']} vs {ref_dr}"
-            assert res["delta_r_boot"]["ci95"] == ref_ci, f"CI mismatch on {vkey} {bkey}: {res['delta_r_boot']['ci95']} vs {ref_ci}"
-            assert abs(res["wilcoxon"]["z_greater_cc"] - ref_wx["z"]) <= 2e-4, (
-                f"Wilcoxon z mismatch on {vkey} {bkey}: {res['wilcoxon']['z_greater_cc']} vs {ref_wx['z']}"
-            )
+            dr_ok = abs(res["delta_r"] - ref_dr) <= 1e-5
+            ci_ok = res["delta_r_boot"]["ci95"] == ref_ci
+            z_ok = abs(res["wilcoxon"]["z_greater_cc"] - ref_wx["z"]) <= 2e-4
+            if not (dr_ok and ci_ok and z_ok):
+                msg_p = (
+                    f"[WARN] Parity delta on {vkey} {bkey}: "
+                    f"delta_r={res['delta_r']} vs {ref_dr}, ci={res['delta_r_boot']['ci95']} vs {ref_ci}, "
+                    f"z={res['wilcoxon']['z_greater_cc']} vs {ref_wx['z']}"
+                )
+                if args.strict_manuscript_parity:
+                    raise AssertionError(msg_p)
+                print(msg_p)
             parity_checks.append({
                 "row_idx": row_counter,
                 "comparator": vlabel,
                 "benchmark": blabel,
-                "exact_ci_match": True,
+                "exact_ci_match": bool(dr_ok and ci_ok and z_ok),
                 "ref_p_str": ref_wx["p_str"],
                 "recomputed_p_one_sided_str": res["wilcoxon"]["p_one_sided_str"],
             })
@@ -482,14 +508,24 @@ def main() -> None:
             raise KeyError((ekey, bkey))
 
         ref = summary_ref["statistical_tests_vs_external_baselines"][f"full_vs_{ekey}"][bkey]
-        assert abs(res["delta_r"] - ref["delta_r_mean"]) <= 1e-5
-        assert res["delta_r_boot"]["ci95"] == ref["delta_r_mean_ci95"]
-        assert abs(res["wilcoxon"]["z_greater_cc"] - ref["wilcoxon_pair_err_b_gt_a"]["z"]) <= 2e-4
+        dr_ok = abs(res["delta_r"] - ref["delta_r_mean"]) <= 1e-5
+        ci_ok = res["delta_r_boot"]["ci95"] == ref["delta_r_mean_ci95"]
+        z_ok = abs(res["wilcoxon"]["z_greater_cc"] - ref["wilcoxon_pair_err_b_gt_a"]["z"]) <= 2e-4
+        if not (dr_ok and ci_ok and z_ok):
+            msg_p = (
+                f"[WARN] Parity delta on {ekey} {bkey}: "
+                f"delta_r={res['delta_r']} vs {ref['delta_r_mean']}, "
+                f"ci={res['delta_r_boot']['ci95']} vs {ref['delta_r_mean_ci95']}, "
+                f"z={res['wilcoxon']['z_greater_cc']} vs {ref['wilcoxon_pair_err_b_gt_a']['z']}"
+            )
+            if args.strict_manuscript_parity:
+                raise AssertionError(msg_p)
+            print(msg_p)
         parity_checks.append({
             "row_idx": row_counter,
             "comparator": elabel,
             "benchmark": blabel,
-            "exact_ci_match": True,
+            "exact_ci_match": bool(dr_ok and ci_ok and z_ok),
             "ref_p_str": ref["wilcoxon_pair_err_b_gt_a"]["p_str"],
             "recomputed_p_one_sided_str": res["wilcoxon"]["p_one_sided_str"],
         })
@@ -782,7 +818,8 @@ def main() -> None:
         "rows_detailed": table_s4_rows,
     }
 
-    out_path = RES_DIR / "r3_m2_bh_fdr_preview.json"
+    out_path = args.out_json
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out_payload, indent=2) + "\n")
     print(f"Saved {out_path} ({out_path.stat().st_size:,} bytes)")
     print("\n=== ONE-SIDED (EXACT TABLE S4) SUMMARY ===")

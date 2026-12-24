@@ -10,20 +10,32 @@
 
 ## Installation
 
-Requires Python $\ge 3.10$ and PyTorch $\ge 2.4.0$ (CUDA recommended):
+Requires Python $\ge 3.10$ and PyTorch $\ge 2.4.0$ (CUDA recommended for training and GPU audits):
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Place the official [ProteinMPNN](https://github.com/dauparas/ProteinMPNN) / [ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN) utility module and pretrained weights in the following layout (used by both `src/predict.py` and `src/extract_features.py`):
+For inference (`src/predict.py`) and feature extraction (`src/extract_features.py`), place the `ThermoMPNN` utility module (which includes `alt_parse_PDB`, required by both inference and downstream audits) and the four official ProteinMPNN checkpoints in:
 
-- `data/ThermoMPNN/protein_mpnn_utils.py`
-- `data/ThermoMPNN/vanilla_model_weights/v_48_{002,010,020,030}.pt`
+- `data/ThermoMPNN/protein_mpnn_utils.py` (from [Kuhlman-Lab/ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN/blob/main/protein_mpnn_utils.py))
+- `data/ThermoMPNN/vanilla_model_weights/v_48_{002,010,020,030}.pt` (from [ProteinMPNN](https://github.com/dauparas/ProteinMPNN/tree/main/vanilla_model_weights) / ThermoMPNN)
+
+Quick setup for `data/ThermoMPNN/`:
+
+```bash
+mkdir -p data/ThermoMPNN/vanilla_model_weights
+curl -fLo data/ThermoMPNN/protein_mpnn_utils.py \
+  https://raw.githubusercontent.com/Kuhlman-Lab/ThermoMPNN/main/protein_mpnn_utils.py
+for w in v_48_002 v_48_010 v_48_020 v_48_030; do
+  curl -fLo data/ThermoMPNN/vanilla_model_weights/${w}.pt \
+    https://raw.githubusercontent.com/dauparas/ProteinMPNN/main/vanilla_model_weights/${w}.pt
+done
+```
 
 ESM-2 (`esm2_t36_3B_UR50D`) weights download automatically via `fair-esm` on first run (or set `ESM2_3B_CKPT=/path/to/esm2_t36_3B_UR50D.pt`).
 
-## 1. Quick Start: Out-of-the-Box Inference
+## 1. Quick Start: Out-of-the-Box Inference (`src/predict.py`)
 
 Inference requires only the pretrained 5-fold ensemble weights and an input PDB structure (no raw training datasets needed). Download the 5-fold checkpoints (`checkpoints/thermostate_fold0..4.pt`) and example human TP53 core-domain structure (`example_2OCJ.pdb`) from the [`v1.0.0` GitHub Release](https://github.com/Zy-Wang-bit/ThermoState/releases/tag/v1.0.0):
 
@@ -51,30 +63,66 @@ python src/predict.py \
   --out tp53_ssm.csv
 ```
 
-## 2. Training & Benchmark Reproduction Scripts
+## 2. Fast CPU Reproduction of Statistical Audits & Figures 1–3
 
-### End-to-End Pipeline
+To reproduce the manuscript's statistical audits (Tables S4a, S4b) and Figures 1–3 directly on CPU without re-downloading raw training datasets or retraining on GPU, extract the benchmark prediction & reference results bundle from Release `v1.0.0`:
 
-1. **Benchmark Inputs & Preparation**: Download the 243-scaffold 5-fold split manifest from Release `v1.0.0`, place the public source tables/structures from Mega-Scale, ThermoMPNN, S669/Ssym, and FireProtDB under `data/ThermoMPNN/` (`data_all/`, `dataset_splits/mega_splits.pkl`), `data/abyssal/datasets/`, and `pdb/megascale/AlphaFold_model_PDBs/`, and prepare processed tables:
+```bash
+curl -fL https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/thermostate_benchmark_results_v1.0.0.tar.gz | tar -xz
+
+# Reproduce Table S4a (48-test BH-FDR), Table S4b (10-test BH-FDR), and site D_KL Mann-Whitney checks (read-only)
+python src/statistical_bootstrap_audit.py
+
+# Reproduce full BH-FDR & Holm-Bonferroni sensitivity audit
+python src/run_bh_fdr_audit.py
+
+# Regenerate Figures 1–3 in figures/
+python src/generate_figures.py
+```
+
+## 3. Full GPU Training & Benchmark Reproduction Pipeline
+
+### Step 1: Benchmark Inputs & Preparation
+
+1. Clone [Kuhlman-Lab/ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN) into `data/ThermoMPNN/` (providing `data_all/{training,testing}/*.csv`, `dataset_splits/{mega_splits.pkl,megascale_vs_fireprot_homologues.m8}`, `transfer_model.py`, `models/thermoMPNN_default.pt`, and `protein_mpnn_utils.py`).
+2. Download the Tsuboyama et al. Mega-Scale AlphaFold PDB archive (`AlphaFold_model_PDBs.zip`) from [Zenodo 7992926](https://zenodo.org/records/7992926) into `pdb/megascale/AlphaFold_model_PDBs/`.
+3. Place the public benchmark TSVs (`S669.tsv`, `Ssym.tsv`, `p53.tsv`, and optionally `S2648.tsv` for overlap diagnostics) under `data/abyssal/datasets/` (standard ProTherm/S669/Ssym/p53 compilations from [Pancotti et al. / ACDC-NN](https://github.com/compbiomed-unito/acdc-nn) and [ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN)).
+4. Download the 243-scaffold 5-fold split manifest from Release `v1.0.0` and prepare processed `.parquet`/`.csv` tables:
 
 ```bash
 mkdir -p results
 curl -fLo results/fold_scaffolds_5fold.json https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/fold_scaffolds_5fold.json
 
 python src/download_and_prepare_benchmarks.py
-python src/prepare_s669_dual3d_and_fireprot.py  # pass --skip_s669_openmm to curate FireProt-HF only
+python src/prepare_s669_dual3d_and_fireprot.py  # requires openmm + pdbfixer (+ optional foldx); pass --skip_s669_openmm to curate FireProt-HF only
 ```
 
-2. **Feature Extraction, 5-Fold Training & Prediction Export**:
+### Step 2: Feature Extraction, 5-Fold Training & Prediction Export
 
 ```bash
 python src/extract_features.py --gpus 0
-python src/train_and_evaluate.py --variant full --ckpt_dir checkpoints_retrain --device cuda:0 --export_preds
-# Train/evaluate all 10 architectural variants and export all prediction CSVs + preds_all_variants_blind.npz for downstream audits:
+
+# Evaluate the released 5-fold ThermoState checkpoints (without retraining) and export predictions:
+python src/train_and_evaluate.py --variant full --eval_only --ckpt_dir checkpoints --out_dir results --device cuda:0 --export_preds
+
+# Or train all 10 architectural variants from scratch and export all downstream CSVs + preds_all_variants_blind.npz:
 python src/train_and_evaluate.py --all_variants --ckpt_dir checkpoints_retrain --out_dir results --device cuda:0 --export_preds
 ```
 
-Passing `--eval_only --ckpt_dir checkpoints` evaluates existing checkpoints without retraining (combine with `--export_preds --all_variants` to regenerate downstream prediction CSVs and `preds_all_variants_blind.npz`).
+Note: Release `v1.0.0` bundles the 5-fold `full` ensemble (`checkpoints/thermostate_fold0..4.pt`, also used by `pairwise_antisym`). Passing `--all_variants --eval_only` skips any unbundled ablation variants with a warning and merges available predictions into `preds_all_variants_blind.npz`; to run all 10 variants without training, extract `thermostate_benchmark_results_v1.0.0.tar.gz` above.
+
+### Step 3: Downstream Audit Execution Order & Optional Dependencies
+
+When running the full supplementary audit suite from scratch on retrained checkpoints, pass `--ckpt_dir checkpoints_retrain` (default: `checkpoints`) and follow these inter-script dependencies:
+
+1. Run `src/run_omega_subset_sensitivity.py` **before** `src/run_residual_curl_practical_audit.py` and `src/run_transitivity_and_fireprot_ci.py` (it produces `checkpoints/omega_subset_sensitivity/*.pt`).
+2. Run `src/run_transitivity_and_fireprot_ci.py` **before** `src/run_bh_fdr_audit.py` (it produces `results/r3_fireprot_subsets_bootstrap.json`).
+3. Stage-specific optional dependencies (listed in `requirements.txt`):
+   - `openmm` + `pdbfixer` (S669 Dual-3D OpenMM relaxation in `prepare_s669_dual3d_and_fireprot.py`);
+   - `tmtools` (3D TM-align audit in `run_dataset_similarity_audit.py`);
+   - `biotite` plus external baseline repos under `data/baselines_2025_2026/{SPURS,JanusDDG}` (full external 20×20 matrix extraction in `run_residual_curl_practical_audit.py` and `run_transitivity_and_fireprot_ci.py`);
+   - `pyrosetta` (all-atom `ref2015` frustration validation in `run_frustration_physical_validation.py`);
+   - `pymol-open-source-whl` (re-rendering `render_tp53_pymol.py`; pre-rendered PNGs/coordinates are included in `thermostate_benchmark_results_v1.0.0.tar.gz`).
 
 ### Manuscript & Supplementary Table Mapping
 

@@ -10,6 +10,7 @@ Generates `figures/fig2_benchmarks_and_cycles.{pdf,png}`:
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -23,7 +24,6 @@ from scipy.stats import gaussian_kde
 ROOT = Path(__file__).resolve().parent.parent
 RES_DIR = ROOT / "results"
 FIG_DIR = ROOT / "figures"
-FIG_DIR.mkdir(parents=True, exist_ok=True)
 
 C_PRIMARY = "#1D5FA7"
 C_TEAL = "#0E8A72"
@@ -56,6 +56,7 @@ def _apply_rcparams() -> None:
 
 
 def make_fig2_benchmarks_and_cycles() -> None:
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
     _apply_rcparams()
 
     summ = json.loads((RES_DIR / "thermostate_complete_summary.json").read_text())
@@ -258,4 +259,6 @@ def make_fig2_benchmarks_and_cycles() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Generate Figure 2 (benchmarks & thermodynamic cycles) in figures/.")
+    parser.parse_args()
     make_fig2_benchmarks_and_cycles()

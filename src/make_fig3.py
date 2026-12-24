@@ -10,6 +10,7 @@ Generates `figures/fig3_frustration_and_tp53.{pdf,png}`:
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -25,7 +26,6 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 RES_DIR = ROOT / "results"
 FIG_DIR = ROOT / "figures"
-FIG_DIR.mkdir(parents=True, exist_ok=True)
 
 ALPHABET_20 = list("ACDEFGHIKLMNPQRSTVWY")
 
@@ -67,6 +67,7 @@ def _fmt_sci_p(p: float) -> str:
 
 
 def _save_both(fig: plt.Figure, stem: str) -> None:
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
     save_kwargs = dict(dpi=300, bbox_inches="tight", pad_inches=0.06, facecolor="white")
     fig.savefig(FIG_DIR / f"{stem}.pdf", **save_kwargs)
     fig.savefig(FIG_DIR / f"{stem}.png", **save_kwargs)
@@ -422,4 +423,6 @@ def make_fig3_frustration_and_tp53() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Generate Figure 3 (frustration divergence & TP53 SSM) in figures/.")
+    parser.parse_args()
     make_fig3_frustration_and_tp53()
