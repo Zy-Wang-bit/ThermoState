@@ -1,23 +1,11 @@
 torch>=2.4.0
-fair-esm>=2.0.0
+fair-esm==2.0.0
 numpy>=1.24.0
 scipy>=1.10.0
 pandas>=2.0.0
 pyarrow>=14.0.0
-scikit-learn>=1.3.0
 biopython>=1.81
-matplotlib>=3.7.0
-Pillow>=10.0.0
-# Stage-specific optional dependencies:
-# - S669 Dual-3D local energy minimization (prepare_s669_dual3d_and_fireprot.py without --skip_s669_openmm):
-#   openmm>=8.1.0
-#   pdbfixer>=1.9
-# - 3D TM-align structural-similarity audit (run_dataset_similarity_audit.py):
-#   tmtools>=0.2.0
-# - External SPURS / FAMPNN / ProteinDPO inference audits (run_residual_curl_practical_audit.py,
-#   run_transitivity_and_fireprot_ci.py, run_stabilizing_enrichment_audit.py):
-#   biotite>=0.41.0
-# - All-atom Rosetta ref2015 physical frustration validation (run_frustration_physical_validation.py):
-#   pyrosetta (academic/commercial license from Rosetta Commons)
-# - Headless 3D PyMOL rendering for Figure 3b (render_tp53_pymol.py):
-#   pymol-open-source-whl
+requests>=2.31.0
+# Optional (only for S669 Dual-3D local energy minimization in src/prepare_s669_dual3d_and_fireprot.py):
+# openmm>=8.1.0
+# pdbfixer>=1.9

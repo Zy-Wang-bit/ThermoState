@@ -14,6 +14,7 @@ site-grouped mini-batches, optimizer schedule, and parameter-free Helmholtz-Hodg
   - `seq_only`: Focal-masked ESM-2 3B sequence branch only (no 3D coordinates) + Hodge projection
   - `pairwise_antisym`: Unprojected 190-edge antisymmetric pairwise head (same weights as `full`, cycle closure violated)
   - `unconstrained_mlp`: Unprojected 380-edge unconstrained pairwise head (cycle closure & antisymmetry violated)
+  - `direct_scalar_20`: Matched-width/depth direct 20-state scalar potential head (`G_b - G_a`, 47,985 readout params)
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ ABLATION_VARIANTS = (
     "seq_only",
     "pairwise_antisym",
     "unconstrained_mlp",
+    "direct_scalar_20",
 )
 
 

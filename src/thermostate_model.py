@@ -36,10 +36,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 BASE_DIR = Path(os.environ.get("THERMO_BASE_DIR", Path(__file__).resolve().parent.parent))
-if str(BASE_DIR / "data" / "ThermoMPNN") not in sys.path:
-    sys.path.insert(0, str(BASE_DIR / "data" / "ThermoMPNN"))
-if str(BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights") not in sys.path:
-    sys.path.append(str(BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights"))
+for _mpnn_path in (
+    BASE_DIR / "data" / "ThermoMPNN",
+    BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights",
+    BASE_DIR / "vanilla_model_weights",
+):
+    if str(_mpnn_path) not in sys.path:
+        sys.path.append(str(_mpnn_path))
 
 AA_ALPHABET = "ACDEFGHIKLMNPQRSTVWY"
 AA_TO_IDX = {aa: idx for idx, aa in enumerate(AA_ALPHABET)}
@@ -140,8 +143,13 @@ class StarHollowMPNNAdapter(nn.Module):
         self.is_active_ft = False
 
         if mpnn_ckpt_path is None:
-            default_p = BASE_DIR / "data/ThermoMPNN/vanilla_model_weights/v_48_020.pt"
-            mpnn_ckpt_path = default_p if default_p.exists() else None
+            for cand_p in (
+                BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights" / "v_48_020.pt",
+                BASE_DIR / "vanilla_model_weights" / "v_48_020.pt",
+            ):
+                if cand_p.exists():
+                    mpnn_ckpt_path = cand_p
+                    break
 
         if mpnn_ckpt_path is not None and Path(mpnn_ckpt_path).exists():
             ckpt = torch.load(str(mpnn_ckpt_path), map_location="cpu", weights_only=False)
@@ -440,7 +448,7 @@ class ThermoStateNet(nn.Module):
         self.variant = variant
         self.d_ms_hid = d_ms_hid
         self.apply_hodge = variant not in ("pairwise_antisym", "unconstrained_mlp")
-        self.is_pairwise_head = True
+        self.is_pairwise_head = (variant != "direct_scalar_20")
         self.register_buffer("aa_phys", AA_PHYSICOCHEMICAL_RAW.clone())
 
         self.use_evol = variant not in ("struct_only", "mpnn_hollow_state")
@@ -485,10 +493,16 @@ class ThermoStateNet(nn.Module):
             st_dim = 20 + 8 + 3 + (9 if self.use_multiscale else 0)
             self.pair_state_enc = nn.Sequential(nn.Linear(st_dim, 64), nn.LayerNorm(64), nn.SiLU())
             self.pair_ctx_proj = nn.Sequential(nn.Linear(d_struct_hid + ms_dim + d_evol_bn + 16, 160), nn.LayerNorm(160), nn.SiLU())
-            self.pair_mlp = nn.Sequential(
-                nn.Linear(160 + 64 * 2, 160), nn.LayerNorm(160), nn.SiLU(), nn.Dropout(dropout),
-                nn.Linear(160, 72), nn.SiLU(), nn.Linear(72, 1),
-            )
+            if self.is_pairwise_head:
+                self.pair_mlp = nn.Sequential(
+                    nn.Linear(160 + 64 * 2, 160), nn.LayerNorm(160), nn.SiLU(), nn.Dropout(dropout),
+                    nn.Linear(160, 72), nn.SiLU(), nn.Linear(72, 1),
+                )
+            else:
+                self.state_mlp = nn.Sequential(
+                    nn.Linear(160 + 64, 160), nn.LayerNorm(160), nn.SiLU(), nn.Dropout(dropout),
+                    nn.Linear(160, 72), nn.SiLU(), nn.Linear(72, 1),
+                )
         elif self.use_struct and not self.use_evol:
             ms_dim = d_ms_hid if self.use_multiscale else 0
             st3_dim = 20 + 8 + 1 + (9 if self.use_multiscale else 0)
@@ -628,6 +642,19 @@ class ThermoStateNet(nn.Module):
             st_list.extend([state_ms, u_strain.unsqueeze(-1)])
         s_emb = self.pair_state_enc(torch.cat(st_list, dim=-1))
         c_emb = self.pair_ctx_proj(torch.cat([z_pair_3d, z_evol, focal_geom], dim=-1))
+        if not self.is_pairwise_head:
+            c_20 = c_emb.unsqueeze(1).expand(B, 20, -1)
+            g_raw = self.state_mlp(torch.cat([c_20, s_emb], dim=-1)).squeeze(-1)
+            g_pot = zero_mean(g_raw)
+            M_out = g_pot.unsqueeze(1) - g_pot.unsqueeze(2)
+            return M_out, {
+                "u_strain": u_strain,
+                "u_frust": u_frust,
+                "strain_energy": u_strain.abs(),
+                "decomp_l2": M_out.pow(2).mean() * 0.1,
+                "g_direct": g_pot,
+                **esfd_diag,
+            }
         c_20 = c_emb.unsqueeze(1).unsqueeze(2).expand(B, 20, 20, -1)
         raw_M = self.pair_mlp(
             torch.cat([c_20, s_emb.unsqueeze(2).expand(B, 20, 20, -1), s_emb.unsqueeze(1).expand(B, 20, 20, -1)], dim=-1)

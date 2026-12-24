@@ -33,7 +33,13 @@ import torch.nn.functional as F
 
 BASE_DIR = Path(os.environ.get("THERMO_BASE_DIR", Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(BASE_DIR / "src"))
-sys.path.insert(0, str(BASE_DIR / "data" / "ThermoMPNN"))
+for _mpnn_p in (
+    BASE_DIR / "data" / "ThermoMPNN",
+    BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights",
+    BASE_DIR / "vanilla_model_weights",
+):
+    if str(_mpnn_p) not in sys.path:
+        sys.path.append(str(_mpnn_p))
 
 from geometry_utils import AA_ALPHABET, extract_site_subgraph, parse_protein_geometry
 from thermostate_model import compute_analytical_steric_cavity_tensors
@@ -387,16 +393,31 @@ def extract_protein_site_features(
     return feats, prot_geom
 
 
+def resolve_mpnn_weights_dir(explicit_dir: str = "") -> Path:
+    """Resolve directory containing official ProteinMPNN v_48_{002,010,020,030}.pt weights."""
+    if explicit_dir:
+        return Path(explicit_dir)
+    for cand in (
+        BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights",
+        BASE_DIR / "vanilla_model_weights",
+    ):
+        if cand.exists():
+            return cand
+    return BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights"
+
+
 def worker_process(
     rank: int,
     gpu_id: int,
     prot_tasks: List[Tuple[str, str, List[int]]],
     out_shard_path: str,
+    mpnn_weights_dir: str = "",
 ):
     torch.serialization.add_safe_globals([argparse.Namespace])
     import esm
 
-    device = torch.device(f"cuda:{gpu_id}")
+    use_cuda = (gpu_id >= 0) and torch.cuda.is_available()
+    device = torch.device(f"cuda:{gpu_id}" if use_cuda else "cpu")
     t0 = time.time()
 
     esm_ckpt = Path(os.environ.get("ESM2_3B_CKPT", Path(torch.hub.get_dir()) / "checkpoints" / "esm2_t36_3B_UR50D.pt"))
@@ -404,10 +425,11 @@ def worker_process(
         esm_model, alphabet = esm.pretrained.load_model_and_alphabet_local(str(esm_ckpt))
     else:
         esm_model, alphabet = esm.pretrained.esm2_t36_3B_UR50D()
-    esm_model = esm_model.eval().to(device=device, dtype=torch.bfloat16)
+    esm_dtype = torch.bfloat16 if use_cuda else torch.float32
+    esm_model = esm_model.eval().to(device=device, dtype=esm_dtype)
     aa_tok_indices = [alphabet.get_idx(a) for a in AA_ALPHABET]
 
-    w_dir = BASE_DIR / "data/ThermoMPNN/vanilla_model_weights"
+    w_dir = resolve_mpnn_weights_dir(mpnn_weights_dir)
     mpnns = load_multiscale_mpnns(w_dir, device)
 
     site_keys: List[str] = []
@@ -432,8 +454,14 @@ def worker_process(
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--gpus", type=str, default="0")
+    parser = argparse.ArgumentParser(description="Extract focal-masked ESM-2 + multi-scale ProteinMPNN site features.")
+    parser.add_argument("--gpus", type=str, default="0", help="Comma-separated GPU IDs (or -1 for CPU).")
+    parser.add_argument(
+        "--mpnn_weights_dir",
+        type=str,
+        default="",
+        help="Directory containing ProteinMPNN v_48_{002,010,020,030}.pt (defaults to data/ThermoMPNN/vanilla_model_weights or ./vanilla_model_weights).",
+    )
     args = parser.parse_args()
 
     proc_dir = BASE_DIR / "data" / "processed"
@@ -471,7 +499,7 @@ def main():
     for r, gpu_id in enumerate(gpu_list):
         sp = str(feat_dir / f"shard_{r}.npz")
         shard_paths.append(sp)
-        p = ctx.Process(target=worker_process, args=(r, gpu_id, shards[r], sp))
+        p = ctx.Process(target=worker_process, args=(r, gpu_id, shards[r], sp, args.mpnn_weights_dir))
         p.start()
         procs.append(p)
 

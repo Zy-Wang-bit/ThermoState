@@ -21,7 +21,10 @@ import torch
 BASE_DIR = Path(os.environ.get("THERMO_BASE_DIR", Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(BASE_DIR / "src"))
 sys.path.insert(0, str(BASE_DIR / "data" / "ThermoMPNN"))
-for _fallback_dir in (BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights",):
+for _fallback_dir in (
+    BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights",
+    BASE_DIR / "vanilla_model_weights",
+):
     if str(_fallback_dir) not in sys.path:
         sys.path.append(str(_fallback_dir))
 for _idx, _arg in enumerate(sys.argv[1:], start=1):
@@ -116,10 +119,15 @@ def main() -> None:
         default=str(BASE_DIR / "checkpoints"),
         help="Path to a ThermoState .pt checkpoint or directory of 5-fold ensemble checkpoints.",
     )
+    default_mpnn_dir = (
+        BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights"
+        if (BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights").exists()
+        else (BASE_DIR / "vanilla_model_weights" if (BASE_DIR / "vanilla_model_weights").exists() else BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights")
+    )
     parser.add_argument(
         "--mpnn_weights_dir",
         type=str,
-        default=str(BASE_DIR / "data/ThermoMPNN/vanilla_model_weights"),
+        default=str(default_mpnn_dir),
         help="Directory containing official ProteinMPNN v_48_{002,010,020,030}.pt weights.",
     )
     parser.add_argument(
