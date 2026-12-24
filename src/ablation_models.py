@@ -8,6 +8,7 @@ site-grouped mini-batches, optimizer schedule, and parameter-free Helmholtz-Hodg
   - `no_mpnn_ft`: Freezes ProteinMPNN `decoder_layers[2] + W_out` at pretrained `v_48_020.pt`
   - `no_multiscale`: Removes multi-scale conformational & steric strain branch
   - `no_esfd_gateonly` (`no_esfd`): Fixes ESFD gate `alpha == 1` within identical joint pairwise readout
+  - `no_esfd_naive`: Naive bimodal fusion control removing ESFD calibration/gating and summing separate `M_3D + M_evol` pairwise heads
   - `struct_only`: Structure-conditioned branch without ESM-2 evolutionary representations
   - `mpnn_hollow_state`: Single-scale frozen hollow-diagonal ProteinMPNN (`v_48_020`) + Hodge projection
   - `seq_only`: Focal-masked ESM-2 3B sequence branch only (no 3D coordinates) + Hodge projection
@@ -28,6 +29,7 @@ ABLATION_VARIANTS = (
     "no_multiscale",
     "no_esfd_gateonly",
     "no_esfd",
+    "no_esfd_naive",
     "struct_only",
     "mpnn_hollow_state",
     "seq_only",

@@ -21,6 +21,18 @@ import torch
 BASE_DIR = Path(os.environ.get("THERMO_BASE_DIR", Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(BASE_DIR / "src"))
 sys.path.insert(0, str(BASE_DIR / "data" / "ThermoMPNN"))
+for _fallback_dir in (BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights",):
+    if str(_fallback_dir) not in sys.path:
+        sys.path.append(str(_fallback_dir))
+for _idx, _arg in enumerate(sys.argv[1:], start=1):
+    if _arg == "--mpnn_weights_dir" and _idx + 1 < len(sys.argv):
+        _custom_dir = str(Path(sys.argv[_idx + 1]))
+        if _custom_dir not in sys.path:
+            sys.path.append(_custom_dir)
+    elif _arg.startswith("--mpnn_weights_dir="):
+        _custom_dir = str(Path(_arg.split("=", 1)[1]))
+        if _custom_dir not in sys.path:
+            sys.path.append(_custom_dir)
 
 from extract_features import extract_protein_site_features, load_multiscale_mpnns
 from geometry_utils import AA_ALPHABET, AA_TO_IDX, parse_protein_geometry
@@ -137,6 +149,8 @@ def main() -> None:
     aa_tok_indices = [alphabet.get_idx(a) for a in AA_ALPHABET]
 
     mpnn_dir = Path(args.mpnn_weights_dir)
+    if str(mpnn_dir) not in sys.path:
+        sys.path.append(str(mpnn_dir))
     mpnns = load_multiscale_mpnns(mpnn_dir, device)
     models = load_thermostate_models(args.ckpt, mpnn_dir, device)
 

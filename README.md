@@ -6,7 +6,7 @@
 
 ## Overview
 
-**ThermoState** is a multimodal deep-learning framework for predicting single-site mutation-induced protein folding free-energy changes ($\Delta\Delta G = \Delta G_{\mathrm{fold}}(\mathrm{MT}) - \Delta G_{\mathrm{fold}}(\mathrm{WT})$ in kcal/mol; $\Delta\Delta G > 0$ destabilizing, $\Delta\Delta G < 0$ stabilizing) from protein sequence and 3D backbone coordinates. By masking the mutated residue across ESM-2 evolutionary representations and task-adapted multi-scale ProteinMPNN inverse-folding features, ThermoState combines evolutionary–structural frustration gating and local conformational strain with an antisymmetric pairwise operator and zero-parameter Helmholtz–Hodge projection to output conservative 20-state free-energy potentials and full site-saturation $\Delta\Delta G$ matrices in a single pass.
+**ThermoState** is a multimodal deep-learning framework for predicting single-site mutation-induced protein folding free-energy changes ($\Delta\Delta G = \Delta G_{\mathrm{MT}} - \Delta G_{\mathrm{WT}}$ in kcal/mol; $\Delta\Delta G > 0$ destabilizing, $\Delta\Delta G < 0$ stabilizing) from protein sequence and 3D backbone coordinates. By masking the mutated residue across ESM-2 evolutionary representations and task-adapted multi-scale ProteinMPNN inverse-folding features, ThermoState combines evolutionary–structural frustration gating and multi-scale conformational strain with an antisymmetric pairwise operator and zero-parameter Helmholtz–Hodge projection to output conservative 20-state free-energy potentials and full site-saturation $\Delta\Delta G$ matrices in a single pass.
 
 ## Installation
 
@@ -16,55 +16,80 @@ Requires Python $\ge 3.10$ and PyTorch (CUDA recommended):
 pip install -r requirements.txt
 ```
 
-Place the official [ProteinMPNN](https://github.com/dauparas/ProteinMPNN) / [ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN) utility script (`protein_mpnn_utils.py`) and pretrained weights (`v_48_002.pt`, `v_48_010.pt`, `v_48_020.pt`, `v_48_030.pt`) under `data/ThermoMPNN/vanilla_model_weights/`. ESM-2 (`esm2_t36_3B_UR50D`) weights are downloaded automatically via `fair-esm` on first run (or specified via `ESM2_3B_CKPT`).
+Place the official [ProteinMPNN](https://github.com/dauparas/ProteinMPNN) / [ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN) utility module and pretrained weights in the following layout (used by both `src/predict.py` and `src/extract_features.py`):
 
-Download and extract the pretrained 5-fold ThermoState ensemble weights (`checkpoints/thermostate_fold0..4.pt`) and the 243-scaffold 5-fold split manifest (`fold_scaffolds_5fold.json`) from the [`v1.0.0` GitHub Release](https://github.com/Zy-Wang-bit/ThermoState/releases/tag/v1.0.0):
+- `data/ThermoMPNN/protein_mpnn_utils.py`
+- `data/ThermoMPNN/vanilla_model_weights/v_48_{002,010,020,030}.pt`
+
+ESM-2 (`esm2_t36_3B_UR50D`) weights download automatically via `fair-esm` on first run (or set `ESM2_3B_CKPT=/path/to/esm2_t36_3B_UR50D.pt`).
+
+## 1. Quick Start: Out-of-the-Box Inference
+
+Inference requires only the pretrained 5-fold ensemble weights and an input PDB structure (no raw training datasets needed). Download the 5-fold checkpoints (`checkpoints/thermostate_fold0..4.pt`) and example human TP53 core-domain structure (`example_2OCJ.pdb`) from the [`v1.0.0` GitHub Release](https://github.com/Zy-Wang-bit/ThermoState/releases/tag/v1.0.0):
 
 ```bash
-mkdir -p results && curl -fL https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/thermostate_checkpoints_v1.0.0.tar.gz | tar -xz
-curl -fLo results/fold_scaffolds_5fold.json https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/fold_scaffolds_5fold.json
+curl -fL https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/thermostate_checkpoints_v1.0.0.tar.gz | tar -xz
+curl -fLO https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/example_2OCJ.pdb
 ```
 
-## Usage
-
-### 1. Point-Mutation & Site-Saturation Inference (`src/predict.py`)
+Run conservative Helmholtz–Hodge predictions (pass `--raw` to inspect unprojected pairwise $M_{ij}$):
 
 ```bash
-# Predict specific point mutations (PDB residue numbering)
+# Predict specific point mutations (PDB residue numbering) on example_2OCJ.pdb (TP53 chain A)
 python src/predict.py \
-  --pdb path/to/protein.pdb \
+  --pdb example_2OCJ.pdb \
   --chain A \
   --mutations R273H,Y220C,N239Y \
   --ckpt checkpoints/ \
-  --out predictions.csv
+  --out tp53_predictions.csv
 
-# Run full site-saturation scan (all 19 substitutions per resolved residue) by omitting --mutations
+# Full site-saturation scan (all 19 substitutions per resolved residue) by omitting --mutations
 python src/predict.py \
-  --pdb path/to/protein.pdb \
+  --pdb example_2OCJ.pdb \
   --chain A \
   --ckpt checkpoints/ \
-  --out ssm_predictions.csv
+  --out tp53_ssm.csv
 ```
 
-### 2. Data Preparation, Feature Extraction, & 5-Fold Training
+## 2. Training & Benchmark Reproduction Scripts
+
+### End-to-End Pipeline
+
+1. **Benchmark Inputs & Preparation**: Download the 243-scaffold 5-fold split manifest from Release `v1.0.0`, place the public source tables/structures from Mega-Scale, ThermoMPNN, S669/Ssym, and FireProtDB under `data/ThermoMPNN/` (`data_all/`, `dataset_splits/mega_splits.pkl`), `data/abyssal/datasets/`, and `pdb/megascale/AlphaFold_model_PDBs/`, and prepare processed tables:
 
 ```bash
-# Step 1: Prepare core benchmark datasets and fetch PDB coordinates
+mkdir -p results
+curl -fLo results/fold_scaffolds_5fold.json https://github.com/Zy-Wang-bit/ThermoState/releases/download/v1.0.0/fold_scaffolds_5fold.json
+
 python src/download_and_prepare_benchmarks.py
-
-# Step 1b: Curate held-out FireProt-HF and build/relax S669 Dual-3D mutant structures (requires FoldX 5.1 & OpenMM 8.2; pass --skip_s669_openmm to curate FireProt-HF only)
-python src/prepare_s669_dual3d_and_fireprot.py
-
-# Step 2: Extract focal-masked ESM-2 3B, 4-scale focal-masked ProteinMPNN, and steric/cavity features
-python src/extract_features.py --gpus 0
-
-# Step 3: Train and evaluate 5-fold ThermoState (or controlled ablations via --variant)
-python src/train_and_evaluate.py --variant full --ckpt_dir checkpoints --device cuda:0
-
-# Step 4: Run paired protein-cluster bootstrap CIs, Wilcoxon tests, and reproduce figures
-python src/statistical_bootstrap_audit.py
-python src/generate_figures.py
+python src/prepare_s669_dual3d_and_fireprot.py  # pass --skip_s669_openmm to curate FireProt-HF only
 ```
+
+2. **Feature Extraction & 5-Fold Training**:
+
+```bash
+python src/extract_features.py --gpus 0
+python src/train_and_evaluate.py --variant full --ckpt_dir checkpoints_retrain --device cuda:0
+```
+
+Passing `--eval_only --ckpt_dir checkpoints` evaluates existing checkpoints without retraining.
+
+### Manuscript & Supplementary Table Mapping
+
+| Script | Scope | Manuscript / SI Target |
+| :--- | :--- | :--- |
+| `src/train_and_evaluate.py`, `src/ablation_models.py` | 243-scaffold 5-fold training, 10 architectural/modality variants (`--variant`), and S669 FP64 cycle audit | Tables 1–3; Tables S1–S3, S6 |
+| `src/statistical_bootstrap_audit.py` | Read-only 2,000-replicate protein-cluster bootstrap 95% CIs (`seed=2027`), 48-test (`S4a`) & 10-test (`S4b`) BH-FDR, and site $D_{\mathrm{KL}}$ Mann–Whitney tests | Table S4a, Table S4b |
+| `src/run_bh_fdr_audit.py` | Full BH-FDR & Holm–Bonferroni sensitivity audit across per-block, per-benchmark, and global families | Table S4a |
+| `src/run_length_oligomer_stratification.py` | Chain-length and RCSB biological-assembly / interface stratification on S669 and FireProt-HF | Table S5 |
+| `src/run_omega_subset_sensitivity.py` | Per-site $|\Omega_i|$ coverage, Direct 20-state scalar potential control, and inference-time $\mathcal{A}_K$ subset sensitivity | Table S7a, Table S7c |
+| `src/run_residual_curl_practical_audit.py` | Exhaustive S669 $20\times 20$ cycle-closure and fixed-graph multi-step re-anchoring curl audit | Table S2b, Table S7b |
+| `src/run_dataset_similarity_audit.py` | Pairwise sequence-identity and 3D TM-align similarity audit against the 243 development scaffolds | Table S8 |
+| `src/run_transitivity_and_fireprot_ci.py` | Derived single-site mutant-to-mutant ($A \to B$) transitivity audit and 5-stratum FireProt-HF cluster CIs | Table S4b, Table S9 |
+| `src/run_frustration_physical_validation.py` | Temperature calibration, Rosetta/AWSEM physical frustration correlates, conserved-site AUROC, and crystallographic controls | Table S10 |
+| `src/run_stabilizing_enrichment_audit.py` | Retrospective stabilizing-mutation prioritization, Top-5%/10% enrichment factors, and within-scaffold hit rates | Table S11a, Table S11b |
+| `src/run_tp53_h100_timing_audit.py` | Single-H100 stage-by-stage timing breakdown of the 194-site TP53 saturation scan | Section 2.5 |
+| `src/generate_figures.py` | Regenerates Figures 1–3 (`make_fig1.py`, `make_fig2.py`, `make_fig3.py`, `render_tp53_pymol.py`) | Figures 1–3 |
 
 ## License
 

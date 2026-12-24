@@ -2,7 +2,9 @@
 Architecture figure generator for ThermoState (Figure 1).
 
 Generates `figures/fig1_architecture.pdf` and `figures/fig1_architecture.png`
-using a three-zone horizontal layout.
+using a three-zone horizontal layout with explicit visual encoding for:
+  - Solid vs. dashed module borders: Trainable modules vs. Frozen pretrained models
+  - Solid vs. dashed arrows: Parameterized flows vs. Parameter-free operations
 """
 
 from __future__ import annotations
@@ -60,15 +62,24 @@ AMBER_FILL = "#FBE8BF"
 AMBER_DARK = "#8A5A00"
 
 ROSE_FILL = "#FADBD8"
+ROSE_SOFT = "#FCEAE8"
 ROSE_DARK = "#A93226"
 CRIMSON = "#C0392B"
 
 PURPLE_ZONE = "#F4EFFA"
 PURPLE_ZONE_EC = "#D2BFEB"
 PURPLE_FILL = "#E5D8F6"
+PURPLE_SOFT = "#F2EBF9"
 PURPLE_DARK = "#5B2C83"
 
 GRAY_LINE = "#94A3B8"
+CARD_EC = "#CBD5E1"
+
+DASH_PATTERN = (0, (3.8, 2.2))
+ARROW_DASH = (0, (3.5, 2.1))
+LW_TRAINABLE = 1.55
+LW_FROZEN = 1.35
+LW_TENSOR_CARD = 0.75
 
 
 def extract_clean_monomer_rgba() -> np.ndarray:
@@ -149,12 +160,14 @@ def draw_module_box(
     h,
     title,
     fc="#FFFFFF",
-    ec=GRAY_LINE,
+    ec="#E2E8F0",
     title_color=INK,
     r=0.11,
-    lw=1.05,
+    lw=0.75,
+    ls="-",
     fontsize=7.8,
 ):
+    """Subtle outer grouping frame so sub-panels never conflict with module border styles."""
     patch = FancyBboxPatch(
         (x, y),
         w,
@@ -163,7 +176,7 @@ def draw_module_box(
         facecolor=fc,
         edgecolor=ec,
         linewidth=lw,
-        linestyle=(0, (4, 2.5)),
+        linestyle=ls,
         zorder=1.2,
     )
     ax.add_patch(patch)
@@ -193,7 +206,8 @@ def draw_pill(
     text_color=INK,
     vertical=False,
     fontsize=7.0,
-    lw=1.0,
+    lw=LW_TRAINABLE,
+    ls="-",
     r_override=None,
 ):
     r = r_override if r_override is not None else min(w, h) * 0.36
@@ -205,6 +219,7 @@ def draw_pill(
         facecolor=fc,
         edgecolor=ec,
         linewidth=lw,
+        linestyle=ls,
         zorder=3,
     )
     ax.add_patch(patch)
@@ -223,48 +238,146 @@ def draw_pill(
     )
 
 
-def draw_arrow(ax, x1, y1, x2, y2, color=INK, lw=1.25, head_l=5.2, head_w=3.2, z=4):
-    arr = FancyArrowPatch(
-        (x1, y1),
-        (x2, y2),
-        connectionstyle="arc3,rad=0.0",
-        arrowstyle=f"-|>,head_length={head_l},head_width={head_w}",
-        color=color,
-        linewidth=lw,
-        linestyle="-",
-        zorder=z,
-        shrinkA=0,
-        shrinkB=0,
-    )
-    ax.add_patch(arr)
-
-
-def draw_elbow_arrow(ax, pts, color=INK, lw=1.25, head_l=5.2, head_w=3.2, z=4):
-    xs = [p[0] for p in pts[:-1]]
-    ys = [p[1] for p in pts[:-1]]
-    if len(pts) > 2:
+def draw_arrow(
+    ax,
+    x1,
+    y1,
+    x2,
+    y2,
+    color=INK,
+    lw=1.25,
+    ls="-",
+    head_l=5.2,
+    head_w=3.2,
+    z=4,
+):
+    """Draw a straight arrow; for dashed styles, keep the triangle arrowhead crisp and solid."""
+    if ls == "-":
+        arr = FancyArrowPatch(
+            (x1, y1),
+            (x2, y2),
+            connectionstyle="arc3,rad=0.0",
+            arrowstyle=f"-|>,head_length={head_l},head_width={head_w}",
+            color=color,
+            linewidth=lw,
+            linestyle="-",
+            zorder=z,
+            shrinkA=0,
+            shrinkB=0,
+        )
+        ax.add_patch(arr)
+    else:
+        dx = x2 - x1
+        dy = y2 - y1
+        dist = float(np.hypot(dx, dy))
+        if dist < 1e-6:
+            return
+        ux, uy = dx / dist, dy / dist
+        # 1 pt is ~0.014 data units at figsize=(10.6, 6.25), xlim=10.4
+        head_data = min(head_l * 0.0145, dist * 0.45)
+        shaft_end_x = x2 - ux * (head_data * 0.82)
+        shaft_end_y = y2 - uy * (head_data * 0.82)
         ax.plot(
-            xs,
-            ys,
+            [x1, shaft_end_x],
+            [y1, shaft_end_y],
+            color=color,
+            lw=lw,
+            linestyle=ls,
+            dash_capstyle="butt",
+            zorder=z,
+        )
+        head_start_x = x2 - ux * (head_data * 0.92)
+        head_start_y = y2 - uy * (head_data * 0.92)
+        arr = FancyArrowPatch(
+            (head_start_x, head_start_y),
+            (x2, y2),
+            connectionstyle="arc3,rad=0.0",
+            arrowstyle=f"-|>,head_length={head_l},head_width={head_w}",
+            color=color,
+            linewidth=lw,
+            linestyle="-",
+            zorder=z + 0.1,
+            shrinkA=0,
+            shrinkB=0,
+        )
+        ax.add_patch(arr)
+
+
+def draw_elbow_arrow(
+    ax,
+    pts,
+    color=INK,
+    lw=1.25,
+    ls="-",
+    head_l=5.2,
+    head_w=3.2,
+    z=4,
+):
+    if ls == "-":
+        xs = [p[0] for p in pts[:-1]]
+        ys = [p[1] for p in pts[:-1]]
+        if len(pts) > 2:
+            ax.plot(
+                xs,
+                ys,
+                color=color,
+                lw=lw,
+                ls="-",
+                solid_capstyle="round",
+                solid_joinstyle="round",
+                zorder=z,
+            )
+        draw_arrow(
+            ax,
+            pts[-2][0],
+            pts[-2][1],
+            pts[-1][0],
+            pts[-1][1],
             color=color,
             lw=lw,
             ls="-",
-            solid_capstyle="round",
+            head_l=head_l,
+            head_w=head_w,
+            z=z,
+        )
+    else:
+        p_prev = pts[-2]
+        p_end = pts[-1]
+        dx = p_end[0] - p_prev[0]
+        dy = p_end[1] - p_prev[1]
+        dist = float(np.hypot(dx, dy))
+        ux, uy = dx / max(dist, 1e-6), dy / max(dist, 1e-6)
+        head_data = min(head_l * 0.0145, dist * 0.45)
+        shaft_pts = list(pts[:-1]) + [
+            (p_end[0] - ux * (head_data * 0.82), p_end[1] - uy * (head_data * 0.82))
+        ]
+        ax.plot(
+            [p[0] for p in shaft_pts],
+            [p[1] for p in shaft_pts],
+            color=color,
+            lw=lw,
+            linestyle=ls,
+            dash_capstyle="butt",
             solid_joinstyle="round",
             zorder=z,
         )
-    draw_arrow(
-        ax,
-        pts[-2][0],
-        pts[-2][1],
-        pts[-1][0],
-        pts[-1][1],
-        color=color,
-        lw=lw,
-        head_l=head_l,
-        head_w=head_w,
-        z=z,
-    )
+        head_start = (
+            p_end[0] - ux * (head_data * 0.92),
+            p_end[1] - uy * (head_data * 0.92),
+        )
+        arr = FancyArrowPatch(
+            head_start,
+            p_end,
+            connectionstyle="arc3,rad=0.0",
+            arrowstyle=f"-|>,head_length={head_l},head_width={head_w}",
+            color=color,
+            linewidth=lw,
+            linestyle="-",
+            zorder=z + 0.1,
+            shrinkA=0,
+            shrinkB=0,
+        )
+        ax.add_patch(arr)
 
 
 def draw_seq_beads(ax, x, y, residues, mask_idx, tile_w=0.17, tile_h=0.24, gap=0.015):
@@ -377,7 +490,7 @@ def draw_mini_dist(
         h + 0.075,
         boxstyle="round,pad=0.0,rounding_size=0.05",
         facecolor="#FFFFFF",
-        edgecolor="#CBD5E1",
+        edgecolor=CARD_EC,
         linewidth=0.7,
         zorder=2.2,
     )
@@ -434,7 +547,7 @@ def draw_zero_mean_bars(
             h + 0.075,
             boxstyle="round,pad=0.0,rounding_size=0.05",
             facecolor="#FFFFFF",
-            edgecolor="#CBD5E1",
+            edgecolor=CARD_EC,
             linewidth=0.7,
             zorder=2.2,
         )
@@ -475,7 +588,7 @@ def draw_zero_mean_bars(
         )
 
 
-def draw_hollow_mask_matrix(ax, x, y, size=0.35, n=5, mask_idx=2):
+def draw_hollow_mask_matrix(ax, x, y, size=0.34, n=5, mask_idx=2):
     cell = size / n
     for r in range(n):
         for c in range(n):
@@ -523,7 +636,7 @@ def draw_hollow_mask_matrix(ax, x, y, size=0.35, n=5, mask_idx=2):
             size,
             facecolor="none",
             edgecolor=TEAL_DARK,
-            lw=0.9,
+            lw=0.85,
             zorder=4.5,
         )
     )
@@ -536,9 +649,9 @@ def draw_iso_tensor_cube(
     nx=4,
     ny=3,
     nz=4,
-    cell=0.1,
-    dx=0.046,
-    dy=0.038,
+    cell=0.096,
+    dx=0.044,
+    dy=0.036,
     front_colors=None,
     top_color="#FDEDEC",
     side_color="#E6B0AA",
@@ -648,7 +761,7 @@ def draw_local_neighbor_graph(ax, cx, cy, r=0.22, dot_r=0.042, center_r=0.068):
     )
 
 
-def draw_antisym_matrix(ax, x, y, size=0.82):
+def draw_antisym_matrix(ax, x, y, size=0.80):
     rng = np.random.default_rng(11)
     g = np.linspace(-1.3, 1.6, 20)
     raw = g[None, :] - g[:, None] + rng.normal(0, 0.35, (20, 20))
@@ -724,7 +837,18 @@ def draw_ssm_heatmap(ax, x, y, size=0.78):
     )
 
 
-def draw_card(ax, x, y, w, h, ec, fc="#FFFFFF", zorder=1.8):
+def draw_card(
+    ax,
+    x,
+    y,
+    w,
+    h,
+    ec=CARD_EC,
+    fc="#FFFFFF",
+    lw=LW_TENSOR_CARD,
+    ls="-",
+    zorder=1.8,
+):
     card = FancyBboxPatch(
         (x, y),
         w,
@@ -732,15 +856,16 @@ def draw_card(ax, x, y, w, h, ec, fc="#FFFFFF", zorder=1.8):
         boxstyle="round,pad=0.0,rounding_size=0.085",
         facecolor=fc,
         edgecolor=ec,
-        linewidth=0.9,
-        alpha=0.97,
+        linewidth=lw,
+        linestyle=ls,
+        alpha=0.98,
         zorder=zorder,
     )
     ax.add_patch(card)
 
 
 def draw_kl_curve(ax, dx0, dy0, dw, dh, base_offset=0.23, title_fs=6.2):
-    draw_card(ax, dx0, dy0, dw, dh, "#E2D3A8", fc="#FFFFFF", zorder=2.2)
+    draw_card(ax, dx0, dy0, dw, dh, ec=CARD_EC, fc="#FFFFFF", lw=LW_TENSOR_CARD, ls="-", zorder=2.2)
     xx = np.linspace(0, 1, 80)
     y_ev = np.exp(-(((xx - 0.64) / 0.08) ** 2)) * 0.85
     y_st = 0.3 * np.exp(-(((xx - 0.34) / 0.22) ** 2)) + 0.25 * np.exp(
@@ -784,9 +909,9 @@ def draw_backbone_oval(
         ow,
         oh,
         facecolor="#FFFFFF",
-        edgecolor=TEAL_DARK,
-        linewidth=0.95,
-        linestyle=(0, (3.2, 2.2)),
+        edgecolor=CARD_EC,
+        linewidth=0.8,
+        linestyle="-",
         zorder=1.6,
     )
     ax.add_patch(oval)
@@ -810,10 +935,141 @@ def draw_backbone_oval(
         ax.text(cx, cy, "3D Backbone", ha="center", va="center", fontsize=6.8, color=TEAL_DARK)
 
 
+def draw_bottom_legend(ax, fig, y_center: float = -0.10) -> None:
+    """Draw an exact mathematically centered, 1-line bottom legend strip with 4 mini swatches."""
+    fs = 6.65
+    box_w, box_h = 0.28, 0.14
+    arr_w = 0.36
+    swatch_text_gap = 0.085
+    item_dot_gap = 0.21
+    bar_pad_x = 0.24
+    bar_h = 0.25
+
+    items = [
+        ("solid_box", box_w, "Trainable Module"),
+        ("dashed_box", box_w, "Frozen Pretrained Model"),
+        ("solid_arrow", arr_w, "Parameterized Flow"),
+        ("dashed_arrow", arr_w, "Parameter-Free Operation"),
+    ]
+
+    # Measure exact rendered text widths in data coordinates for true mathematical centering
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    inv = ax.transData.inverted()
+    text_widths = []
+    for _, _, label in items:
+        tmp = ax.text(0, 0, label, fontsize=fs, fontweight="bold")
+        bb = tmp.get_window_extent(renderer=renderer)
+        p0 = inv.transform((bb.x0, bb.y0))
+        p1 = inv.transform((bb.x1, bb.y1))
+        text_widths.append(float(p1[0] - p0[0]))
+        tmp.remove()
+
+    item_widths = [sw_w + swatch_text_gap + tw for (_, sw_w, _), tw in zip(items, text_widths)]
+    total_content_w = sum(item_widths) + 3 * (2 * item_dot_gap)
+    x_center = 5.30  # midpoint of zones [0.12, 10.48]
+    start_x = x_center - total_content_w / 2
+
+    bar = FancyBboxPatch(
+        (start_x - bar_pad_x, y_center - bar_h / 2),
+        total_content_w + 2 * bar_pad_x,
+        bar_h,
+        boxstyle="round,pad=0.0,rounding_size=0.085",
+        facecolor="#F8FAFC",
+        edgecolor="#CBD5E1",
+        linewidth=0.75,
+        zorder=1.0,
+    )
+    ax.add_patch(bar)
+
+    cur_x = start_x
+    for idx, ((kind, sw_w, label), iw) in enumerate(zip(items, item_widths)):
+        if kind == "solid_box":
+            sw = FancyBboxPatch(
+                (cur_x, y_center - box_h / 2),
+                sw_w,
+                box_h,
+                boxstyle="round,pad=0.0,rounding_size=0.035",
+                facecolor="#E2E8F0",
+                edgecolor=INK,
+                linewidth=LW_TRAINABLE,
+                linestyle="-",
+                zorder=3,
+            )
+            ax.add_patch(sw)
+        elif kind == "dashed_box":
+            sw = FancyBboxPatch(
+                (cur_x, y_center - box_h / 2),
+                sw_w,
+                box_h,
+                boxstyle="round,pad=0.0,rounding_size=0.035",
+                facecolor="#F1F5F9",
+                edgecolor=INK,
+                linewidth=LW_FROZEN,
+                linestyle=(0, (2.5, 1.55)),
+                zorder=3,
+            )
+            ax.add_patch(sw)
+        elif kind == "solid_arrow":
+            draw_arrow(
+                ax,
+                cur_x,
+                y_center,
+                cur_x + sw_w,
+                y_center,
+                color=INK,
+                lw=1.35,
+                ls="-",
+                head_l=4.8,
+                head_w=2.9,
+                z=3.5,
+            )
+        elif kind == "dashed_arrow":
+            draw_arrow(
+                ax,
+                cur_x,
+                y_center,
+                cur_x + sw_w,
+                y_center,
+                color=INK,
+                lw=1.35,
+                ls=(0, (2.4, 1.5)),
+                head_l=4.8,
+                head_w=2.9,
+                z=3.5,
+            )
+
+        ax.text(
+            cur_x + sw_w + swatch_text_gap,
+            y_center,
+            label,
+            ha="left",
+            va="center",
+            fontsize=fs,
+            fontweight="bold",
+            color=INK,
+            zorder=4,
+        )
+        cur_x += iw
+        if idx < len(items) - 1:
+            dot_x = cur_x + item_dot_gap
+            ax.add_patch(
+                Circle(
+                    (dot_x, y_center),
+                    0.022,
+                    facecolor=GRAY_LINE,
+                    edgecolor="none",
+                    zorder=4,
+                )
+            )
+            cur_x += 2 * item_dot_gap
+
+
 def make_fig1_architecture() -> None:
-    fig, ax = plt.subplots(figsize=(10.6, 5.85))
+    # Proportional height scaling preserves exact 1:1 data aspect ratio with bottom legend strip
+    fig, ax = plt.subplots(figsize=(10.6, 6.24))
     ax.set_xlim(0.1, 10.5)
-    ax.set_ylim(0.12, 5.72)
+    ax.set_ylim(-0.25, 5.72)
     ax.axis("off")
 
     zy, zh = 0.14, 5.56
@@ -833,6 +1089,7 @@ def make_fig1_architecture() -> None:
         linespacing=1.12,
     )
 
+    # ---------------- ZONE 1: FOCAL-MASKED INPUTS ----------------
     seq_end_x = draw_seq_beads(
         ax,
         0.24,
@@ -857,6 +1114,7 @@ def make_fig1_architecture() -> None:
     )
 
     enc_x, enc_w = 1.75, 0.34
+    # Frozen Pretrained Model: ESM-2 (dashed thick colored border)
     draw_pill(
         ax,
         enc_x,
@@ -869,12 +1127,15 @@ def make_fig1_architecture() -> None:
         BLUE_DARK,
         vertical=True,
         fontsize=6.9,
+        lw=LW_FROZEN,
+        ls=DASH_PATTERN,
         r_override=0.15,
     )
-    draw_arrow(ax, seq_end_x + 0.03, 4.54, enc_x - 0.03, 4.54, color=BLUE_DARK, lw=1.2)
+    draw_arrow(ax, seq_end_x + 0.03, 4.54, enc_x - 0.03, 4.54, color=BLUE_DARK, lw=1.2, ls="-")
 
-    draw_card(ax, 2.29, 3.9, 1.39, 1.28, "#9CC3E8")
-    draw_arrow(ax, enc_x + enc_w + 0.03, 4.54, 2.26, 4.54, color=BLUE_DARK, lw=1.2)
+    # Intermediate tensor card: Evol. Features (thin neutral border)
+    draw_card(ax, 2.29, 3.9, 1.39, 1.28, ec=CARD_EC, fc="#FFFFFF", lw=LW_TENSOR_CARD)
+    draw_arrow(ax, enc_x + enc_w + 0.03, 4.54, 2.26, 4.54, color=BLUE_DARK, lw=1.2, ls="-")
     draw_stacked_feature_cards(
         ax,
         2.4,
@@ -905,9 +1166,9 @@ def make_fig1_architecture() -> None:
         zorder=4,
     )
 
-    draw_backbone_oval(ax, 0.59, 2.96, 0.8, 1.02, zoom=0.09)
+    draw_backbone_oval(ax, 0.56, 2.96, 0.77, 1.02, zoom=0.09)
     ax.text(
-        0.59,
+        0.56,
         2.37,
         "3D Backbone",
         ha="center",
@@ -918,9 +1179,9 @@ def make_fig1_architecture() -> None:
         zorder=4,
     )
 
-    draw_hollow_mask_matrix(ax, 1.18, 2.685, size=0.35, n=5, mask_idx=2)
+    draw_hollow_mask_matrix(ax, 1.20, 2.69, size=0.34, n=5, mask_idx=2)
     ax.text(
-        1.355,
+        1.37,
         2.61,
         "Hollow\nMask",
         ha="center",
@@ -931,6 +1192,7 @@ def make_fig1_architecture() -> None:
         zorder=4,
     )
 
+    # Trainable Module: Task-Adapted ProteinMPNN (solid thick colored border + Last Layer note)
     draw_pill(
         ax,
         enc_x,
@@ -942,14 +1204,51 @@ def make_fig1_architecture() -> None:
         TEAL_DARK,
         TEAL_DARK,
         vertical=True,
-        fontsize=6.0,
+        fontsize=5.95,
+        lw=LW_TRAINABLE,
+        ls="-",
         r_override=0.15,
     )
-    draw_arrow(ax, 1.01, 2.86, 1.16, 2.86, color=TEAL_DARK, lw=1.15, head_l=4.2, head_w=2.6)
-    draw_arrow(ax, 1.55, 2.86, enc_x - 0.03, 2.86, color=TEAL_DARK, lw=1.15, head_l=4.2, head_w=2.6)
+    ax.text(
+        enc_x + enc_w / 2,
+        2.16,
+        "(Last Layer)",
+        ha="center",
+        va="top",
+        fontsize=5.35,
+        color=TEAL_DARK,
+        zorder=4,
+    )
 
-    draw_card(ax, 2.29, 2.22, 1.39, 1.28, "#95C9B6")
-    draw_arrow(ax, enc_x + enc_w + 0.03, 2.86, 2.26, 2.86, color=TEAL_DARK, lw=1.2)
+    # Parameter-free mask construction (dashed) -> Parameterized Task-Adapted MPNN (solid)
+    draw_arrow(
+        ax,
+        0.95,
+        2.86,
+        1.19,
+        2.86,
+        color=TEAL_DARK,
+        lw=1.15,
+        ls=(0, (2.1, 1.35)),
+        head_l=4.2,
+        head_w=2.6,
+    )
+    draw_arrow(
+        ax,
+        1.56,
+        2.86,
+        enc_x - 0.03,
+        2.86,
+        color=TEAL_DARK,
+        lw=1.15,
+        ls="-",
+        head_l=4.2,
+        head_w=2.6,
+    )
+
+    # Intermediate tensor card: 3D Features (thin neutral border)
+    draw_card(ax, 2.29, 2.22, 1.39, 1.28, ec=CARD_EC, fc="#FFFFFF", lw=LW_TENSOR_CARD)
+    draw_arrow(ax, enc_x + enc_w + 0.03, 2.86, 2.26, 2.86, color=TEAL_DARK, lw=1.2, ls="-")
     draw_stacked_feature_cards(
         ax,
         2.4,
@@ -980,7 +1279,8 @@ def make_fig1_architecture() -> None:
         zorder=4,
     )
 
-    draw_card(ax, 1.75, 0.44, 1.93, 0.9, "#95C9B6")
+    # Intermediate tensor card: Pocket Geometry (thin neutral border)
+    draw_card(ax, 1.75, 0.44, 1.93, 0.9, ec=CARD_EC, fc="#FFFFFF", lw=LW_TENSOR_CARD)
     draw_local_neighbor_graph(ax, 2.16, 0.89, r=0.22)
     ax.text(
         3.04,
@@ -994,8 +1294,17 @@ def make_fig1_architecture() -> None:
         linespacing=1.15,
         zorder=4,
     )
-    draw_elbow_arrow(ax, [(0.59, 2.14), (0.59, 0.89), (1.72, 0.89)], color=TEAL_DARK, lw=1.2)
+    # Parameter-free analytical backbone geometry extraction (dashed elbow arrow)
+    draw_elbow_arrow(
+        ax,
+        [(0.56, 2.14), (0.56, 0.89), (1.72, 0.89)],
+        color=TEAL_DARK,
+        lw=1.2,
+        ls=ARROW_DASH,
+    )
 
+    # ---------------- ZONE 2: GATING & STRAIN MODULES ----------------
+    # Soft outer grouping frame (subtle solid border & warm shading, no conflict with dashed legend)
     draw_module_box(
         ax,
         4.18,
@@ -1004,10 +1313,13 @@ def make_fig1_architecture() -> None:
         2.12,
         "ESFD Frustration Gate",
         fc="#FFFDF7",
-        ec="#C08A1A",
+        ec="#E5CFA0",
         title_color=AMBER_DARK,
+        lw=0.8,
+        ls="-",
     )
     draw_kl_curve(ax, 4.29, 3.36, 1.02, 1.38, base_offset=0.23, title_fs=6.2)
+    # Trainable Module: Gate MLP (solid thick colored border)
     draw_pill(
         ax,
         5.53,
@@ -1020,6 +1332,8 @@ def make_fig1_architecture() -> None:
         AMBER_DARK,
         vertical=False,
         fontsize=6.4,
+        lw=LW_TRAINABLE,
+        ls="-",
         r_override=0.11,
     )
     alpha_vals = [
@@ -1039,9 +1353,10 @@ def make_fig1_architecture() -> None:
         title="Gated Evol.",
         title_y_off=-0.08,
     )
-    draw_arrow(ax, 5.33, 4.05, 5.51, 4.05, color=AMBER_DARK, lw=1.15)
-    draw_arrow(ax, 6.35, 4.05, 6.51, 4.05, color=AMBER_DARK, lw=1.15)
+    draw_arrow(ax, 5.33, 4.05, 5.51, 4.05, color=AMBER_DARK, lw=1.15, ls="-")
+    draw_arrow(ax, 6.35, 4.05, 6.51, 4.05, color=AMBER_DARK, lw=1.15, ls="-")
 
+    # Soft outer grouping frame: Multi-Scale & Steric Strain
     draw_module_box(
         ax,
         4.18,
@@ -1049,21 +1364,35 @@ def make_fig1_architecture() -> None:
         3.46,
         2.26,
         "Multi-Scale & Steric Strain",
-        fc="#FFFBF9",
-        ec=ROSE_DARK,
+        fc="#FFF8F7",
+        ec="#E8C2BD",
         title_color=ROSE_DARK,
+        lw=0.8,
+        ls="-",
     )
-    draw_card(ax, 4.29, 0.6, 1.02, 1.5, "#E6B0AA", fc="#FFFFFF", zorder=2.2)
+    # Frozen Pretrained Model: Multi-Scale Spectra (ProteinMPNN) (dashed colored border)
+    draw_card(
+        ax,
+        4.29,
+        0.56,
+        1.02,
+        1.56,
+        ec=ROSE_DARK,
+        fc=ROSE_SOFT,
+        lw=LW_FROZEN,
+        ls=DASH_PATTERN,
+        zorder=2.2,
+    )
     draw_iso_tensor_cube(
         ax,
-        4.53,
-        1.32,
+        4.54,
+        1.42,
         nx=4,
         ny=3,
         nz=4,
-        cell=0.1,
-        dx=0.046,
-        dy=0.038,
+        cell=0.096,
+        dx=0.044,
+        dy=0.036,
         front_colors=["#FADBD8", "#F5B7B1", "#F1948A"],
         top_color="#FDEDEC",
         side_color="#E6B0AA",
@@ -1071,16 +1400,28 @@ def make_fig1_architecture() -> None:
     )
     ax.text(
         4.8,
-        1.11,
+        1.24,
         "Multi-Scale\nSpectra",
         ha="center",
         va="top",
-        fontsize=6.2,
+        fontsize=6.15,
         fontweight="bold",
         color=ROSE_DARK,
-        linespacing=1.12,
+        linespacing=1.1,
         zorder=4,
     )
+    ax.text(
+        4.8,
+        0.89,
+        "(ProteinMPNN)",
+        ha="center",
+        va="top",
+        fontsize=5.4,
+        color=ROSE_DARK,
+        zorder=4,
+    )
+
+    # Trainable Module: Strain MLP (solid thick colored border)
     draw_pill(
         ax,
         5.53,
@@ -1093,6 +1434,8 @@ def make_fig1_architecture() -> None:
         ROSE_DARK,
         vertical=False,
         fontsize=6.4,
+        lw=LW_TRAINABLE,
+        ls="-",
         r_override=0.11,
     )
     strain_vals = [
@@ -1108,22 +1451,37 @@ def make_fig1_architecture() -> None:
         strain_vals,
         pos_color=ROSE_DARK,
         neg_color=TEAL_DOT,
-        title="Strain Potential",
+        title="Strain Score",
         title_y_off=-0.08,
     )
-    draw_arrow(ax, 5.33, 1.35, 5.51, 1.35, color=ROSE_DARK, lw=1.15)
-    draw_arrow(ax, 6.35, 1.35, 6.51, 1.35, color=ROSE_DARK, lw=1.15)
+    draw_arrow(ax, 5.33, 1.35, 5.51, 1.35, color=ROSE_DARK, lw=1.15, ls="-")
+    draw_arrow(ax, 6.35, 1.35, 6.51, 1.35, color=ROSE_DARK, lw=1.15, ls="-")
 
-    draw_arrow(ax, 3.71, 4.54, 4.15, 4.54, color=BLUE_DARK, lw=1.25)
-    draw_arrow(ax, 3.71, 2.86, 4.01, 2.86, color=TEAL_DARK, lw=1.25)
-    draw_arrow(ax, 3.71, 0.89, 4.01, 0.89, color=TEAL_DARK, lw=1.25)
+    # Zone 1 -> Zone 2 bridge arrows:
+    # Parameter-free KL divergence calculation (dashed arrow landing directly on KL Divergence card)
+    draw_arrow(ax, 3.71, 4.54, 4.26, 4.54, color=BLUE_DARK, lw=1.25, ls=ARROW_DASH)
+    # Feature flows entering Zone 2 neural modules (solid arrows)
+    draw_arrow(ax, 3.71, 2.86, 4.01, 2.86, color=TEAL_DARK, lw=1.25, ls="-")
+    draw_arrow(ax, 3.71, 0.89, 4.01, 0.89, color=TEAL_DARK, lw=1.25, ls="-")
 
+    # ---------------- ZONE 3: ANTISYMMETRIC OPERATOR & HODGE PROJECTION ----------------
     cx3 = 9.24
     c3_x, c3_w = 8.2, 2.08
-    draw_card(ax, c3_x, 3.64, c3_w, 1.4, PURPLE_DARK)
+    # Trainable Module: Pairwise Operator (solid thick colored border + soft purple fill)
+    draw_card(
+        ax,
+        c3_x,
+        3.68,
+        c3_w,
+        1.38,
+        ec=PURPLE_DARK,
+        fc=PURPLE_SOFT,
+        lw=LW_TRAINABLE,
+        ls="-",
+    )
     ax.text(
         cx3,
-        4.96,
+        4.98,
         "Pairwise Operator",
         ha="center",
         va="top",
@@ -1132,10 +1490,10 @@ def make_fig1_architecture() -> None:
         color=PURPLE_DARK,
         zorder=4,
     )
-    draw_antisym_matrix(ax, cx3 - 0.4, 3.92, size=0.8)
+    draw_antisym_matrix(ax, cx3 - 0.4, 3.95, size=0.8)
     ax.text(
         cx3,
-        3.7,
+        3.73,
         "$M_{ab} = -M_{ba}$",
         ha="center",
         va="bottom",
@@ -1145,18 +1503,21 @@ def make_fig1_architecture() -> None:
         zorder=4,
     )
 
-    draw_arrow(ax, 7.66, 4.5, c3_x - 0.03, 4.5, color=AMBER_DARK, lw=1.25)
+    # Parameterized flows entering trainable Pairwise Operator (solid arrows)
+    draw_arrow(ax, 7.66, 4.5, c3_x - 0.03, 4.5, color=AMBER_DARK, lw=1.25, ls="-")
     draw_elbow_arrow(
         ax,
-        [(7.66, 1.35), (7.89, 1.35), (7.89, 4.12), (c3_x - 0.03, 4.12)],
+        [(7.66, 1.35), (7.89, 1.35), (7.89, 4.14), (c3_x - 0.03, 4.14)],
         color=ROSE_DARK,
         lw=1.25,
+        ls="-",
     )
 
-    draw_arrow(ax, cx3, 3.61, cx3, 3.23, color=PURPLE_DARK, lw=1.35)
+    # Parameter-free closed-form Helmholtz-Hodge projection (dashed arrow)
+    draw_arrow(ax, cx3, 3.65, cx3, 3.26, color=PURPLE_DARK, lw=1.35, ls=(0, (2.45, 1.5)))
     ax.text(
-        cx3 + 0.09,
-        3.42,
+        cx3 + 0.1,
+        3.455,
         "Hodge\nProjection",
         ha="left",
         va="center",
@@ -1167,10 +1528,11 @@ def make_fig1_architecture() -> None:
         zorder=5,
     )
 
-    draw_card(ax, c3_x, 1.94, c3_w, 1.26, PURPLE_DARK)
+    # Result state card: Gibbs State Potential (thin neutral border)
+    draw_card(ax, c3_x, 1.99, c3_w, 1.24, ec=CARD_EC, fc="#FFFFFF", lw=LW_TENSOR_CARD)
     ax.text(
         cx3,
-        3.12,
+        3.15,
         "Gibbs State Potential",
         ha="center",
         va="top",
@@ -1181,7 +1543,7 @@ def make_fig1_architecture() -> None:
     )
     ax.text(
         cx3,
-        2.9,
+        2.93,
         "$G_b = \\frac{1}{20}\\sum_a M_{ab}$",
         ha="center",
         va="top",
@@ -1199,7 +1561,7 @@ def make_fig1_architecture() -> None:
     draw_zero_mean_bars(
         ax,
         c3_x + 0.14,
-        2.03,
+        2.07,
         c3_w - 0.28,
         0.53,
         g_vals,
@@ -1208,11 +1570,14 @@ def make_fig1_architecture() -> None:
         boxed=False,
     )
 
-    draw_arrow(ax, cx3, 1.91, cx3, 1.68, color=PURPLE_DARK, lw=1.35)
-    draw_card(ax, c3_x, 0.3, c3_w, 1.35, PURPLE_DARK)
+    # Parameter-free conservative potential differencing (dashed arrow)
+    draw_arrow(ax, cx3, 1.96, cx3, 1.62, color=PURPLE_DARK, lw=1.35, ls=(0, (2.3, 1.45)))
+
+    # Output matrix card: Site-Saturation Matrix (thin neutral border)
+    draw_card(ax, c3_x, 0.25, c3_w, 1.34, ec=CARD_EC, fc="#FFFFFF", lw=LW_TENSOR_CARD)
     ax.text(
         cx3,
-        1.57,
+        1.51,
         "Site-Saturation Matrix",
         ha="center",
         va="top",
@@ -1221,10 +1586,10 @@ def make_fig1_architecture() -> None:
         color=PURPLE_DARK,
         zorder=4,
     )
-    draw_ssm_heatmap(ax, cx3 - 0.39, 0.57, size=0.78)
+    draw_ssm_heatmap(ax, cx3 - 0.39, 0.52, size=0.78)
     ax.text(
         cx3,
-        0.35,
+        0.30,
         "$\\Delta\\Delta G_{a\\to b} = G_b - G_a$",
         ha="center",
         va="bottom",
@@ -1234,8 +1599,11 @@ def make_fig1_architecture() -> None:
         zorder=4,
     )
 
-    fig.savefig(FIG_DIR / "fig1_architecture.pdf", bbox_inches="tight", pad_inches=0.01, dpi=300, facecolor="white")
-    fig.savefig(FIG_DIR / "fig1_architecture.png", bbox_inches="tight", pad_inches=0.01, dpi=300, facecolor="white")
+    # ---------------- BOTTOM 1-LINE LEGEND STRIP ----------------
+    draw_bottom_legend(ax, fig, y_center=-0.10)
+
+    fig.savefig(FIG_DIR / "fig1_architecture.pdf", bbox_inches="tight", pad_inches=0.015, dpi=300, facecolor="white")
+    fig.savefig(FIG_DIR / "fig1_architecture.png", bbox_inches="tight", pad_inches=0.015, dpi=300, facecolor="white")
     plt.close(fig)
     print("Generated figures/fig1_architecture.{pdf,png}")
 

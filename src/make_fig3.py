@@ -280,7 +280,7 @@ def make_fig3_frustration_and_tp53() -> None:
     cbar_b.set_label("Evol.–struct. divergence $D_{\\mathrm{KL}}$ (nats)", fontsize=7.8)
     ax_b.axis("off")
 
-    # ---------------- Panel c (added R248Q label) ----------------
+    # ---------------- Panel c (OLS linear fit + clean Pearson r badge) ----------------
     ax_c = fig.add_subplot(gs[1, 0])
     pcc_ts = b5["full"]["tp53"]["pcc"]
     rmse_ts = b5["full"]["tp53"]["rmse"]
@@ -297,6 +297,12 @@ def make_fig3_frustration_and_tp53() -> None:
         "Functional_DNA_Zn_Site": "DNA / $\\mathrm{Zn}^{2+}$ site",
     }
 
+    xlim_tp = [-1.9, 5.3]
+    ylim_tp = [-1.45, 3.35]
+    m_tp, b_tp = np.polyfit(df_42["ddG"].values, df_42["ddG_pred"].values, 1)
+    xs_tp = np.linspace(xlim_tp[0], xlim_tp[1], 100)
+    ax_c.plot(xs_tp, m_tp * xs_tp + b_tp, "-", color="#2C3E50", lw=1.35, zorder=2)
+
     for cls_k in ("Solvent_Exposed_Surface", "Buried_Structural_Core", "Functional_DNA_Zn_Site"):
         grp = df_42[df_42["region_class"] == cls_k]
         ax_c.scatter(
@@ -305,17 +311,18 @@ def make_fig3_frustration_and_tp53() -> None:
             s=36,
             color=class_colors[cls_k],
             alpha=0.88,
+            zorder=3,
             label=class_labels[cls_k],
         )
 
     offsets_tp = {
-        "L145Q": (-26, 7),
+        "L145Q": (-28, 6),
         "P151S": (7, 8),
-        "I195T": (-16, 13),
-        "V143A": (-34, 3),
-        "Y220C": (16, 2),
-        "R175H": (14, -12),
-        "C242S": (-36, -6),
+        "I195T": (-16, 12),
+        "V143A": (-30, 10),
+        "Y220C": (14, 7),
+        "R175H": (-42, -1),
+        "C242S": (-36, -16),
         "R273H": (10, -9),
         "R248Q": (10, -4),
         "N239Y": (10, -4),
@@ -333,13 +340,12 @@ def make_fig3_frustration_and_tp53() -> None:
             fontsize=6.9,
             fontweight="bold",
             color="#191919",
+            zorder=4,
             arrowprops=dict(arrowstyle="-", color="#7F8C8D", lw=0.6, shrinkA=0, shrinkB=2),
         )
 
-    lims_tp = [-1.9, 5.4]
-    ax_c.plot(lims_tp, lims_tp, "--", color="#566573", lw=1.0)
-    ax_c.set_xlim(lims_tp)
-    ax_c.set_ylim(lims_tp)
+    ax_c.set_xlim(xlim_tp)
+    ax_c.set_ylim(ylim_tp)
     ax_c.text(
         0.04,
         0.95,
@@ -354,11 +360,21 @@ def make_fig3_frustration_and_tp53() -> None:
     ax_c.text(
         0.04,
         0.89,
-        f"$r = {pcc_ts:.3f},\\ \\mathrm{{RMSE}} = {rmse_ts:.2f}$ kcal/mol",
+        f"$r = {pcc_ts:.3f}$",
         transform=ax_c.transAxes,
         va="top",
         ha="left",
-        fontsize=7.5,
+        fontsize=7.6,
+        color="#191919",
+    )
+    ax_c.text(
+        0.04,
+        0.83,
+        f"RMSE = ${rmse_ts:.2f}$ kcal/mol",
+        transform=ax_c.transAxes,
+        va="top",
+        ha="left",
+        fontsize=7.6,
         color="#191919",
     )
     ax_c.set_xlabel("Experimental $\\Delta\\Delta G$ (kcal/mol)")

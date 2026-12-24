@@ -28,6 +28,7 @@ logs_*.txt
 /manuscript/
 /Docs/
 /ThermoState_PPT/
+/AI_Workflow_PPT/
 /assets/
 /.licenses/
 /*.md

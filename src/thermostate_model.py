@@ -38,6 +38,8 @@ import torch.nn.functional as F
 BASE_DIR = Path(os.environ.get("THERMO_BASE_DIR", Path(__file__).resolve().parent.parent))
 if str(BASE_DIR / "data" / "ThermoMPNN") not in sys.path:
     sys.path.insert(0, str(BASE_DIR / "data" / "ThermoMPNN"))
+if str(BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights") not in sys.path:
+    sys.path.append(str(BASE_DIR / "data" / "ThermoMPNN" / "vanilla_model_weights"))
 
 AA_ALPHABET = "ACDEFGHIKLMNPQRSTVWY"
 AA_TO_IDX = {aa: idx for idx, aa in enumerate(AA_ALPHABET)}
@@ -445,7 +447,8 @@ class ThermoStateNet(nn.Module):
         self.use_struct = (variant != "seq_only")
         self.tune_mpnn = self.use_struct and variant not in ("no_mpnn_ft", "mpnn_hollow_state")
         self.use_multiscale = self.use_struct and variant not in ("no_multiscale", "mpnn_hollow_state")
-        self.use_esfd = (variant != "no_esfd_gateonly")
+        self.is_naive_bimodal = (variant == "no_esfd_naive")
+        self.use_esfd = variant not in ("no_esfd_naive", "no_esfd_gateonly")
 
         if self.use_struct:
             self.mpnn_adapter = StarHollowMPNNAdapter(mpnn_ckpt_path, tune_mpnn=self.tune_mpnn)
@@ -459,7 +462,24 @@ class ThermoStateNet(nn.Module):
         if self.use_multiscale:
             self.ms_module = BayesMultiScaleStrain(d_struct_hid=d_struct_hid, d_geom=16, d_ms_hid=d_ms_hid, dropout=0.20)
 
-        if self.use_struct and self.use_evol:
+        if self.is_naive_bimodal:
+            ms_dim = d_ms_hid if self.use_multiscale else 0
+            st3_dim = 20 + 8 + 1 + (9 if self.use_multiscale else 0)
+            self.p3_state = nn.Sequential(nn.Linear(st3_dim, 64), nn.LayerNorm(64), nn.SiLU())
+            self.p3_ctx = nn.Sequential(nn.Linear(d_struct_hid + ms_dim + 16, 128), nn.LayerNorm(128), nn.SiLU())
+            self.p3_mlp = nn.Sequential(
+                nn.Linear(128 + 64 * 2, 128), nn.LayerNorm(128), nn.SiLU(), nn.Dropout(dropout),
+                nn.Linear(128, 64), nn.SiLU(), nn.Linear(64, 1),
+            )
+            self.seq_proj = nn.Sequential(
+                nn.LayerNorm(2560), nn.Dropout(0.35), nn.Linear(2560, d_evol_bn), nn.SiLU(), nn.LayerNorm(d_evol_bn)
+            )
+            self.pe_state = nn.Sequential(nn.Linear(20 + 8 + 1, 48), nn.LayerNorm(48), nn.SiLU())
+            self.pe_mlp = nn.Sequential(
+                nn.Linear(d_evol_bn + 48 * 2, 112), nn.LayerNorm(112), nn.SiLU(), nn.Dropout(0.20),
+                nn.Linear(112, 56), nn.SiLU(), nn.Linear(56, 1),
+            )
+        elif self.use_struct and self.use_evol:
             self.esfd = CleanESFDModule(d_3d_ctx=d_struct_hid, d_evol_bn=d_evol_bn, dropout=0.20, use_esfd=self.use_esfd)
             ms_dim = d_ms_hid if self.use_multiscale else 0
             st_dim = 20 + 8 + 3 + (9 if self.use_multiscale else 0)
@@ -545,6 +565,38 @@ class ThermoStateNet(nn.Module):
         else:
             u_strain = zeros20
             z_pair_3d = z_struct
+
+        if self.is_naive_bimodal:
+            st3 = [eye20, phys_exp, lp_3d_zm.unsqueeze(-1)]
+            if self.use_multiscale:
+                st3.extend([state_ms, u_strain.unsqueeze(-1)])
+            s3 = self.p3_state(torch.cat(st3, dim=-1))
+            c3 = self.p3_ctx(torch.cat([z_pair_3d, focal_geom], dim=-1)).unsqueeze(1).unsqueeze(2).expand(B, 20, 20, -1)
+            raw_M3 = self.p3_mlp(
+                torch.cat([c3, s3.unsqueeze(2).expand(B, 20, 20, -1), s3.unsqueeze(1).expand(B, 20, 20, -1)], dim=-1)
+            ).squeeze(-1)
+
+            z_e = self.seq_proj(batch["evol_emb"])
+            lp_e = zero_mean(F.log_softmax(batch["evol_logp"], dim=-1))
+            se = self.pe_state(torch.cat([eye20, phys_exp, lp_e.unsqueeze(-1)], dim=-1))
+            ce = z_e.unsqueeze(1).unsqueeze(2).expand(B, 20, 20, -1)
+            raw_Me = self.pe_mlp(
+                torch.cat([ce, se.unsqueeze(2).expand(B, 20, 20, -1), se.unsqueeze(1).expand(B, 20, 20, -1)], dim=-1)
+            ).squeeze(-1)
+
+            raw_M = raw_M3 + raw_Me
+            M_out = 0.5 * (raw_M - raw_M.transpose(1, 2))
+            p_e = F.softmax(batch["evol_logp"], dim=-1).clamp(min=1e-7)
+            p_r = F.softmax(ref_lp_020, dim=-1).clamp(min=1e-7)
+            kl_site = (p_e * (torch.log(p_e) - torch.log(p_r))).sum(dim=-1)
+            return M_out, {
+                "u_strain": u_strain,
+                "u_frust": zeros20,
+                "aa_evol_gate": torch.ones((B, 20), device=device, dtype=dtype),
+                "kl_evol_struct": kl_site,
+                "strain_energy": u_strain.abs(),
+                "decomp_l2": (raw_M3.pow(2).mean() + raw_Me.pow(2).mean()) * 0.1,
+            }
 
         if not self.use_evol:
             st3 = [eye20, phys_exp, lp_3d_zm.unsqueeze(-1)]
