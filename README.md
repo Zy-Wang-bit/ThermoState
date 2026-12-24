@@ -10,7 +10,7 @@
 
 ## Installation
 
-Requires Python $\ge 3.10$ and PyTorch (CUDA recommended):
+Requires Python $\ge 3.10$ and PyTorch $\ge 2.4.0$ (CUDA recommended):
 
 ```bash
 pip install -r requirements.txt
